@@ -1762,21 +1762,15 @@ bool ANavPlayerController::ImportReferenceImage(const FString& FilePath)
 		return false;
 	}
 	// Framed on the building: as wide as it is, centred on it; the fields in the Floor panel move and scale it from there.
-	const FBox2D Bounds = GetReferenceImageFrame();
+	const FBox2D Bounds(Building->GetFootprint());
 	FInteriorReferenceImage Image;
 	Image.Path = FPaths::ConvertRelativePathToFull(Path);
 	Image.Center = Bounds.GetCenter();
 	Image.Width = FMath::Max(1.f, static_cast<float>(Bounds.GetSize().X));
 	if (!InteriorGen->SetReferenceImage(InteriorGen->GetActiveFloor(), Image)) return false;
 	bHasUnsavedChanges = true;
-	OnReferenceImageChanged.Broadcast();
+	OnInteriorContentChanged.Broadcast();
 	return true;
-}
-
-FBox2D ANavPlayerController::GetReferenceImageFrame() const
-{
-	const APolyBuilding* Building = Generator && InteriorGen ? Generator->FindBuildingById(InteriorGen->GetLoadedBuildingId()) : nullptr;
-	return Building ? FBox2D(Building->GetFootprint()) : FBox2D(ForceInit);
 }
 
 bool ANavPlayerController::GetActiveReferenceImage(FInteriorReferenceImage& Out) const
@@ -1791,8 +1785,42 @@ bool ANavPlayerController::SetActiveReferenceImage(const FInteriorReferenceImage
 	if (bInteriorInspectionEnabled || !InteriorGen) return false;
 	if (!InteriorGen->SetReferenceImage(InteriorGen->GetActiveFloor(), Image)) return false;
 	bHasUnsavedChanges = true;
-	OnReferenceImageChanged.Broadcast();
+	OnInteriorContentChanged.Broadcast();
 	return true;
+}
+
+bool ANavPlayerController::PreviewActiveReferenceImage(const FInteriorReferenceImage& Image)
+{
+	if (bInteriorInspectionEnabled || !InteriorGen) return false;
+	if (!InteriorGen->PreviewReferenceImage(InteriorGen->GetActiveFloor(), Image)) return false;
+	bHasUnsavedChanges = true;
+	return true;
+}
+
+void ANavPlayerController::CommitActiveReferenceImage()
+{
+	if (bInteriorInspectionEnabled || !InteriorGen) return;
+	InteriorGen->CommitReferenceImageEdit();
+	bHasUnsavedChanges = true;
+	OnInteriorContentChanged.Broadcast();
+}
+
+bool ANavPlayerController::GetActiveReferenceFrame(FVector2D& OutCentre, double& OutWidth) const
+{
+	const APolyBuilding* Building = (Generator && InteriorGen) ? Generator->FindBuildingById(InteriorGen->GetLoadedBuildingId()) : nullptr;
+	if (!Building) return false;
+	const FBox2D Bounds(Building->GetFootprint());
+	if (!Bounds.bIsValid) return false;
+	OutCentre = Bounds.GetCenter();
+	OutWidth = FMath::Max(1.0, Bounds.GetSize().X);
+	return true;
+}
+
+void ANavPlayerController::SetReferenceImageUnlocked(bool bUnlocked)
+{
+	if (bReferenceImageUnlocked == bUnlocked) return;
+	bReferenceImageUnlocked = bUnlocked;
+	OnInteriorContentChanged.Broadcast();
 }
 
 bool ANavPlayerController::RemoveActiveReferenceImage()
@@ -1800,7 +1828,7 @@ bool ANavPlayerController::RemoveActiveReferenceImage()
 	if (bInteriorInspectionEnabled || !InteriorGen) return false;
 	if (!InteriorGen->RemoveReferenceImage(InteriorGen->GetActiveFloor())) return false;
 	bHasUnsavedChanges = true;
-	OnReferenceImageChanged.Broadcast();
+	OnInteriorContentChanged.Broadcast();
 	return true;
 }
 
@@ -4438,6 +4466,9 @@ void ANavPlayerController::RefreshRoute3DVisualization()
 		return;
 	}
 	RouteVisualization->ClearRoute();
+	// What the view of a floor drew in the format of the overview (the call-outs) goes with it.
+	ClearFullRouteCallouts();
+	RoomRouteDrawnDistance = 0.f;
 	const FNavigationRouteFocus Focus = NavigationPanel ? NavigationPanel->GetGuidedFocus() : FNavigationRouteFocus();
 
 	// The exterior screen draws the whole route on the campus.
@@ -4467,9 +4498,24 @@ void ANavPlayerController::RefreshRoute3DVisualization()
 		NavigationPanel->HasStart() ? &NavigationPanel->GetStart() : nullptr,
 		NavigationPanel->HasDestination() ? &NavigationPanel->GetDestination() : nullptr,
 		Building->BuildingOffset, Generator->GetScale(), Building->GetFloorHeight(), InteriorGen->GetActiveFloor(),
-		NavigationPanel->IsRouteGuidanceVisible(), Building->BuildingId, &NavigationPanel->GetStops(), &NavigationPanel->GetRouteLegs(), &Focus);
+		NavigationPanel->IsRouteGuidanceVisible(), Building->BuildingId, &NavigationPanel->GetStops(), &NavigationPanel->GetRouteLegs(), &Focus, false, true);
 	if (bInteriorInspectionEnabled && IsValid(InspectionPivot)) Display = UNavigationRouteVisualization::TransformView(Display, InspectionPivot->GetDisplayTransform());
+	// The same format as the full route overview: thick lines with an outline, as thick (on the screen) as the camera is far from the route, and call-outs for
+	// the Start, the Destination, the stops and where the person is.
+	FBox Bounds(ForceInit);
+	for (const FNavigationDisplaySegment& Segment : Display.Segments) { Bounds += Segment.From; Bounds += Segment.To; }
+	if (Display.Start.IsSet()) Bounds += Display.Start.GetValue();
+	if (Display.Destination.IsSet()) Bounds += Display.Destination.GetValue();
+	if (Bounds.IsValid)
+	{
+		RoomRouteBounds = Bounds;
+		RoomRouteDrawnDistance = RoomRouteCameraDistance();
+		RouteVisualization->SetDisplayScale(FMath::Clamp(RoomRouteDrawnDistance / 1500.f, 0.5f, 40.f));
+	}
 	RouteVisualization->ShowView(Display);
+	RouteVisualization->SetDisplayScale(1.f);
+	AddRouteCallouts(Display);
+	UpdateFullRouteCallouts();
 }
 
 void ANavPlayerController::FollowNavigationStep()
@@ -5592,16 +5638,13 @@ bool ANavPlayerController::UndoInteriorEdit()
 	if (bInteriorInspectionEnabled) return false;
 	// While a room or wall is being clicked out, Undo takes back its last point; the older edits are for after it is finished.
 	if (RemoveLastRoomPoint()) return true;
-	bool bReferenceImageOnly = false;
-	if (InteriorGen && InteriorGen->UndoWithResult(bReferenceImageOnly))
+	if (InteriorGen && InteriorGen->Undo())
 	{
+		if (NavigationPanel) NavigationPanel->NotifyInteriorChanged();
+		SelectRoom(FString());
 		bHasUnsavedChanges = true;
-		if (!bReferenceImageOnly)
-		{
-			if (NavigationPanel) NavigationPanel->NotifyInteriorChanged();
-			SelectRoom(FString());
-		}
-		OnReferenceImageChanged.Broadcast();
+		// The panels show what is now there (the picture's size and place did not come back into their boxes until the view was left and entered again).
+		OnInteriorContentChanged.Broadcast();
 		return true;
 	}
 	return false;
@@ -5610,16 +5653,12 @@ bool ANavPlayerController::UndoInteriorEdit()
 bool ANavPlayerController::RedoInteriorEdit()
 {
 	if (bInteriorInspectionEnabled) return false;
-	bool bReferenceImageOnly = false;
-	if (InteriorGen && InteriorGen->RedoWithResult(bReferenceImageOnly))
+	if (InteriorGen && InteriorGen->Redo())
 	{
+		if (NavigationPanel) NavigationPanel->NotifyInteriorChanged();
+		SelectRoom(FString());
 		bHasUnsavedChanges = true;
-		if (!bReferenceImageOnly)
-		{
-			if (NavigationPanel) NavigationPanel->NotifyInteriorChanged();
-			SelectRoom(FString());
-		}
-		OnReferenceImageChanged.Broadcast();
+		OnInteriorContentChanged.Broadcast();
 		return true;
 	}
 	return false;
@@ -5957,6 +5996,8 @@ void ANavPlayerController::SetActiveFloor(int32 Level)
 
 	// A selection of several rooms belongs to the floor it was made on; it would otherwise go on, out of sight, on another floor.
 	if (IsMultiSelection() && InteriorGen->GetActiveFloor() != Level) SetRoomSelection(TArray<FString>());
+	// The picture of this floor is locked again on another floor: unlocked, it is on top of everything and takes the mouse.
+	if (InteriorGen->GetActiveFloor() != Level) bReferenceImageUnlocked = false;
 	InteriorGen->SetActiveFloor(Level);
 	RepositionCameraToActiveFloor();
 	// A selected connector's marker is a separate actor per floor (see
@@ -6387,6 +6428,13 @@ void ANavPlayerController::Tick(float DeltaSeconds)
 			UpdateFullRouteCallouts();
 			return;
 		}
+	}
+
+	// The route in the view of a floor is drawn in the same format: its lines follow how far the camera is, and its call-outs follow the points.
+	if (RoomRouteDrawnDistance > 0.f && NavigationPanel && (bIsIn3DPreviewMode || bInteriorInspectionEnabled))
+	{
+		if (FMath::Abs(RoomRouteCameraDistance() - RoomRouteDrawnDistance) > 0.08f * RoomRouteDrawnDistance) RefreshRoute3DVisualization();
+		UpdateFullRouteCallouts();
 	}
 
 	if (bInteriorInspectionEnabled)

@@ -516,25 +516,17 @@ TSharedRef<SWidget> UInteriorScreenWidget::RebuildWidget()
 			ShownLabelSlot->SetPadding(FMargin(6.f * StartStyle::DesignToUi, 0.f, 0.f, 0.f));
 			ShownLabelSlot->SetVerticalAlignment(VAlign_Center);
 			ReferenceFieldsBox->AddChildToVerticalBox(ShownRow)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
-			const auto AddReferenceToggle = [this](const TCHAR* Name, const TCHAR* Label, const TCHAR* Hint)
-			{
-				UHorizontalBox* Row = WidgetTree->ConstructWidget<UHorizontalBox>();
-				UCheckBox* Box = WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), Name);
-				StartStyle::DarkCheckBox(Box);
-				Box->SetToolTip(MakeToolTipWidget(Hint));
-				Row->AddChildToHorizontalBox(Box)->SetVerticalAlignment(VAlign_Center);
-				auto* LabelSlot = Row->AddChildToHorizontalBox(StartStyle::Text(WidgetTree, FString(Name) + TEXT("Label"), Label, 12.f, StartStyle::Rgb(214, 226, 242)));
-				LabelSlot->SetPadding(FMargin(6.f * StartStyle::DesignToUi, 0.f, 0.f, 0.f));
-				LabelSlot->SetVerticalAlignment(VAlign_Center);
-				ReferenceFieldsBox->AddChildToVerticalBox(Row)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
-				return Box;
-			};
-			ReferenceLockedCheckBox = AddReferenceToggle(TEXT("Chk_ReferenceLocked"), TEXT("Lock Image"),
-				TEXT("Unlock to drag the image or scroll over it to scale. Lock it to restore its layer and opacity."));
-			ReferenceLockedCheckBox->OnCheckStateChanged.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceLockedChanged);
-			ReferenceCropCheckBox = AddReferenceToggle(TEXT("Chk_ReferenceCrop"), TEXT("Crop Image"),
-				TEXT("Unlock the image, then drag a rectangle to keep that part. Drag across the full outline to remove the crop."));
-			ReferenceCropCheckBox->OnCheckStateChanged.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceCropChanged);
+			UHorizontalBox* LockRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("ReferenceLockRow"));
+			ReferenceLockCheckBox = WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), TEXT("Chk_ReferenceLock"));
+			StartStyle::DarkCheckBox(ReferenceLockCheckBox);
+			ReferenceLockCheckBox->SetIsChecked(true);
+			ReferenceLockCheckBox->SetToolTip(MakeToolTipWidget(TEXT("Lock image: ticked, the image lies under the drawing and the mouse does not touch it. Unticked, the image is on top, half clear: drag it to move it, drag a corner to scale it, drag the middle handle of an edge to crop it. Tick it again when it is in place.")));
+			ReferenceLockCheckBox->OnCheckStateChanged.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceLockChanged);
+			LockRow->AddChildToHorizontalBox(ReferenceLockCheckBox)->SetVerticalAlignment(VAlign_Center);
+			UHorizontalBoxSlot* LockLabelSlot = LockRow->AddChildToHorizontalBox(StartStyle::Text(WidgetTree, TEXT("Txt_ReferenceLock"), TEXT("Lock image"), 12.f, StartStyle::Rgb(214, 226, 242)));
+			LockLabelSlot->SetPadding(FMargin(6.f * StartStyle::DesignToUi, 0.f, 0.f, 0.f));
+			LockLabelSlot->SetVerticalAlignment(VAlign_Center);
+			ReferenceFieldsBox->AddChildToVerticalBox(LockRow)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
 			const auto AddReferenceField = [this](UEditableTextBox*& OutBox, const TCHAR* Name, const TCHAR* Caption, const TCHAR* Hint)
 			{
 				UHorizontalBox* Row = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), FName(FString(Name) + TEXT("Row")));
@@ -543,21 +535,73 @@ TSharedRef<SWidget> UInteriorScreenWidget::RebuildWidget()
 				CaptionSlot->SetPadding(FMargin(0.f, 0.f, 6.f * StartStyle::DesignToUi, 0.f));
 				OutBox = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), Name);
 				OutBox->SetToolTip(MakeToolTipWidget(Hint));
+				OutBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceFieldCommitted);
 				ApplyStandardFont(OutBox);
 				OutBox->SetWidgetStyle(StartStyle::Field(13.f));
 				Row->AddChildToHorizontalBox(OutBox)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 				ReferenceFieldsBox->AddChildToVerticalBox(Row)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
 			};
-			AddReferenceField(ReferenceScaleBox, TEXT("Edt_ReferenceScale"), TEXT("Scale (%)"), TEXT("100% fits the original building width. Press Enter to apply."));
-			ReferenceFieldsBox->AddChildToVerticalBox(StartStyle::Text(WidgetTree, TEXT("Txt_ReferencePosition"), TEXT("Position (m)"), 12.f, StartStyle::Rgb(150, 172, 202), true))
-				->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f * StartStyle::DesignToUi));
-			AddReferenceField(ReferenceXBox, TEXT("Edt_ReferenceX"), TEXT("X"), TEXT("Horizontal offset from the initial centre, in metres. Press Enter to apply."));
-			AddReferenceField(ReferenceYBox, TEXT("Edt_ReferenceY"), TEXT("Y"), TEXT("Vertical offset from the initial centre, in metres. Press Enter to apply."));
+			AddReferenceField(ReferenceScaleBox, TEXT("Edt_ReferenceScale"), TEXT("Scale (%)"), TEXT("How big the picture is: 100 is as wide as the building, where it was put when imported; its height follows its proportions. Press Enter to apply."));
+			// Position, as in a transform: one row, X and Y side by side, in metres from the middle of the building ((0, 0) is the middle).
+			{
+				// The caption on a line of its own and the two boxes under it: the panel is narrow, and a caption beside them left the boxes no room.
+				UVerticalBox* PositionBlock = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ReferencePositionBlock"));
+				PositionBlock->AddChildToVerticalBox(StartStyle::Text(WidgetTree, TEXT("Txt_ReferencePosition"), TEXT("Position (m)"), 12.f, StartStyle::Rgb(150, 172, 202), true))->SetPadding(FMargin(0.f, 0.f, 0.f, 3.f * StartStyle::DesignToUi));
+				UHorizontalBox* PositionRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("ReferencePositionRow"));
+				PositionBlock->AddChildToVerticalBox(PositionRow);
+				const auto AddPositionBox = [this, PositionRow](UEditableTextBox*& OutBox, const TCHAR* Name, const TCHAR* Letter, const TCHAR* Hint)
+				{
+					UHorizontalBoxSlot* LetterSlot = PositionRow->AddChildToHorizontalBox(StartStyle::Text(WidgetTree, FString(Name) + TEXT("Letter"), Letter, 12.f, StartStyle::Rgb(150, 172, 202), true));
+					LetterSlot->SetVerticalAlignment(VAlign_Center);
+					LetterSlot->SetPadding(FMargin(0.f, 0.f, 4.f * StartStyle::DesignToUi, 0.f));
+					OutBox = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), Name);
+					OutBox->SetToolTip(MakeToolTipWidget(Hint));
+					OutBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceFieldCommitted);
+					ApplyStandardFont(OutBox);
+					OutBox->SetWidgetStyle(StartStyle::Field(13.f));
+					UHorizontalBoxSlot* BoxSlot = PositionRow->AddChildToHorizontalBox(OutBox);
+					BoxSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+					BoxSlot->SetPadding(FMargin(0.f, 0.f, 6.f * StartStyle::DesignToUi, 0.f));
+				};
+				AddPositionBox(ReferenceXBox, TEXT("Edt_ReferenceX"), TEXT("X"), TEXT("Where the middle of the picture is along X, in metres from the middle of the building. 0 is the middle. Press Enter to apply."));
+				AddPositionBox(ReferenceYBox, TEXT("Edt_ReferenceY"), TEXT("Y"), TEXT("Where the middle of the picture is along Y, in metres from the middle of the building. 0 is the middle. Press Enter to apply."));
+				ReferenceFieldsBox->AddChildToVerticalBox(PositionBlock)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
+			}
+			// Crop: how much is cut away from each side, in per cent of the whole picture. Left and Right on one row, Top and Bottom on the next, under one caption.
+			{
+				UVerticalBox* CropBlock = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ReferenceCropBlock"));
+				CropBlock->AddChildToVerticalBox(StartStyle::Text(WidgetTree, TEXT("Txt_ReferenceCrop"), TEXT("Crop (%)"), 12.f, StartStyle::Rgb(150, 172, 202), true))->SetPadding(FMargin(0.f, 0.f, 0.f, 3.f * StartStyle::DesignToUi));
+				const auto AddCropRow = [this, CropBlock](const TCHAR* RowName, UEditableTextBox*& FirstBox, const TCHAR* FirstName, const TCHAR* FirstLetter, const TCHAR* FirstHint,
+					UEditableTextBox*& SecondBox, const TCHAR* SecondName, const TCHAR* SecondLetter, const TCHAR* SecondHint)
+				{
+					UHorizontalBox* CropRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), RowName);
+					const auto AddCropBox = [this, CropRow](UEditableTextBox*& OutBox, const TCHAR* Name, const TCHAR* Letter, const TCHAR* Hint)
+					{
+						UHorizontalBoxSlot* LetterSlot = CropRow->AddChildToHorizontalBox(StartStyle::Text(WidgetTree, FString(Name) + TEXT("Letter"), Letter, 12.f, StartStyle::Rgb(150, 172, 202), true));
+						LetterSlot->SetVerticalAlignment(VAlign_Center);
+						LetterSlot->SetPadding(FMargin(0.f, 0.f, 4.f * StartStyle::DesignToUi, 0.f));
+						OutBox = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), Name);
+						OutBox->SetToolTip(MakeToolTipWidget(Hint));
+						OutBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceFieldCommitted);
+						ApplyStandardFont(OutBox);
+						OutBox->SetWidgetStyle(StartStyle::Field(13.f));
+						UHorizontalBoxSlot* BoxSlot = CropRow->AddChildToHorizontalBox(OutBox);
+						BoxSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+						BoxSlot->SetPadding(FMargin(0.f, 0.f, 6.f * StartStyle::DesignToUi, 0.f));
+					};
+					AddCropBox(FirstBox, FirstName, FirstLetter, FirstHint);
+					AddCropBox(SecondBox, SecondName, SecondLetter, SecondHint);
+					CropBlock->AddChildToVerticalBox(CropRow)->SetPadding(FMargin(0.f, 0.f, 0.f, 3.f * StartStyle::DesignToUi));
+				};
+				AddCropRow(TEXT("ReferenceCropRowLR"),
+					ReferenceCropLeftBox, TEXT("Edt_ReferenceCropLeft"), TEXT("L"), TEXT("How much is cut away from the left side of the picture, in per cent of its width. 0 is none. You can also drag the middle handle of an edge when the image is unlocked. Press Enter to apply."),
+					ReferenceCropRightBox, TEXT("Edt_ReferenceCropRight"), TEXT("R"), TEXT("How much is cut away from the right side of the picture, in per cent of its width. 0 is none. Press Enter to apply."));
+				AddCropRow(TEXT("ReferenceCropRowTB"),
+					ReferenceCropTopBox, TEXT("Edt_ReferenceCropTop"), TEXT("T"), TEXT("How much is cut away from the top of the picture, in per cent of its height. 0 is none. Press Enter to apply."),
+					ReferenceCropBottomBox, TEXT("Edt_ReferenceCropBottom"), TEXT("B"), TEXT("How much is cut away from the bottom of the picture, in per cent of its height. 0 is none. Press Enter to apply."));
+				ReferenceFieldsBox->AddChildToVerticalBox(CropBlock)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
+			}
 			AddReferenceField(ReferenceOpacityBox, TEXT("Edt_ReferenceOpacity"), TEXT("Opacity (%)"), TEXT("5 to 100. Press Enter to apply."));
-			ReferenceScaleBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceScaleCommitted);
-			ReferenceXBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceXCommitted);
-			ReferenceYBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceYCommitted);
-			ReferenceOpacityBox->OnTextCommitted.AddUniqueDynamic(this, &UInteriorScreenWidget::OnReferenceOpacityCommitted);
 			ReferenceFieldsBox->SetVisibility(ESlateVisibility::Collapsed);
 			FloorStack->AddChildToVerticalBox(ReferenceFieldsBox)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f * StartStyle::DesignToUi));
 			ImportReferenceButton->OnClicked.AddUniqueDynamic(this, &UInteriorScreenWidget::OnImportReferenceClicked);
@@ -1608,7 +1652,6 @@ void UInteriorScreenWidget::NativeConstruct()
 		// Rooms are created/deleted/renamed via floor-plan clicks and the Properties panel, neither of
 		// which goes through this screen's own handlers either.
 		PC->OnInteriorContentChanged.AddUniqueDynamic(this, &UInteriorScreenWidget::HandleInteriorContentChanged);
-		PC->OnReferenceImageChanged.AddUniqueDynamic(this, &UInteriorScreenWidget::RefreshReferenceImagePanel);
 		// 3D preview mode can in principle be left/entered from something other than this screen's own
 		// Switch2D/3D buttons (defensive symmetry, matching every other PC-state delegate above) - keep
 		// Background/FloorPlanWidget/the toggle buttons in sync regardless of the trigger.
@@ -1820,7 +1863,6 @@ void UInteriorScreenWidget::NativeDestruct()
 		PC->OnBeforeProjectSave.RemoveDynamic(this, &UInteriorScreenWidget::HandleBeforeProjectSave);
 		PC->OnActiveFloorChanged.RemoveDynamic(this, &UInteriorScreenWidget::HandleActiveFloorChanged);
 		PC->OnInteriorContentChanged.RemoveDynamic(this, &UInteriorScreenWidget::HandleInteriorContentChanged);
-		PC->OnReferenceImageChanged.RemoveDynamic(this, &UInteriorScreenWidget::RefreshReferenceImagePanel);
 		PC->OnPreviewModeChanged.RemoveDynamic(this, &UInteriorScreenWidget::HandlePreviewModeChanged);
 		PC->OnEdit3DModeChanged.RemoveDynamic(this, &UInteriorScreenWidget::HandleEdit3DModeChanged);
 		PC->SetInteriorInspectionEnabled(false);
@@ -2227,6 +2269,8 @@ void UInteriorScreenWidget::HandleActiveFloorChanged()
 
 void UInteriorScreenWidget::HandleInteriorContentChanged()
 {
+	// After an Undo or Redo (and a drag of the picture) the boxes of the reference image show what is there now.
+	RefreshReferenceImagePanel();
 	if (ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>()) HandleInspectionModeChanged(PC->IsInteriorInspectionEnabled());
 	RefreshLayersList();
 	RefreshNavRoomDropdowns();
@@ -3200,32 +3244,33 @@ void UInteriorScreenWidget::RefreshReferenceImagePanel()
 	const bool bHas = PC->GetActiveReferenceImage(Image);
 	ReferenceFieldsBox->SetVisibility(bHas ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	if (RemoveReferenceButton) RemoveReferenceButton->SetIsEnabled(bHas);
-	if (!bHas || !Image.bVisible || Image.bLocked)
-	{
-		if (FloorPlanWidget) FloorPlanWidget->SetReferenceCropMode(false);
-	}
 	if (!bHas) return;
-	const FBox2D Frame = PC->GetReferenceImageFrame();
-	const FVector2D Position = Image.Center - Frame.GetCenter();
-	const double BaseWidth = FMath::Max(1.0, Frame.GetSize().X);
 	// Metres: a footprint unit is GetFootprintUnitCm() centimetres.
 	const double ToMetres = PC->GetFootprintUnitCm() / 100.0;
 	TGuardValue<bool> Guard(bRefreshingReference, true);
 	if (ReferenceShownCheckBox) ReferenceShownCheckBox->SetIsChecked(Image.bVisible);
-	if (ReferenceLockedCheckBox) ReferenceLockedCheckBox->SetIsChecked(Image.bLocked);
-	if (ReferenceCropCheckBox)
-	{
-		ReferenceCropCheckBox->SetIsEnabled(Image.bVisible && !Image.bLocked);
-		ReferenceCropCheckBox->SetIsChecked(FloorPlanWidget && FloorPlanWidget->IsReferenceCropMode());
-	}
+	if (ReferenceLockCheckBox) ReferenceLockCheckBox->SetIsChecked(!PC->IsReferenceImageUnlocked());
 	const auto Show = [](UEditableTextBox* Box, double Value)
 	{
-		if (Box) Box->SetText(FText::FromString(FString::Printf(TEXT("%.2f"), Value)));
+		if (Box && !Box->HasKeyboardFocus()) Box->SetText(FText::FromString(FString::Printf(TEXT("%.2f"), Value)));
 	};
-	Show(ReferenceScaleBox, Image.Width / BaseWidth * 100.0);
-	Show(ReferenceXBox, Position.X * ToMetres);
-	Show(ReferenceYBox, Position.Y * ToMetres);
+	// Scale and position are relative to the building: 100 per cent is as wide as its outline, (0, 0) its middle.
+	FVector2D FrameCentre = FVector2D::ZeroVector;
+	double FrameWidth = 1.0;
+	PC->GetActiveReferenceFrame(FrameCentre, FrameWidth);
+	Show(ReferenceScaleBox, Image.Width / FrameWidth * 100.0);
+	Show(ReferenceXBox, (Image.Center.X - FrameCentre.X) * ToMetres);
+	Show(ReferenceYBox, (Image.Center.Y - FrameCentre.Y) * ToMetres);
 	Show(ReferenceOpacityBox, Image.Opacity * 100.0);
+	// Crop is shown to one decimal without trailing zeros (a drag with the mouse gives any value; the boxes are narrow).
+	const auto ShowCrop = [](UEditableTextBox* Box, double Fraction)
+	{
+		if (Box && !Box->HasKeyboardFocus()) Box->SetText(FText::FromString(FString::SanitizeFloat(FMath::RoundToDouble(Fraction * 1000.0) / 10.0, 0)));
+	};
+	ShowCrop(ReferenceCropLeftBox, Image.CropLeft);
+	ShowCrop(ReferenceCropRightBox, Image.CropRight);
+	ShowCrop(ReferenceCropTopBox, Image.CropTop);
+	ShowCrop(ReferenceCropBottomBox, Image.CropBottom);
 }
 
 void UInteriorScreenWidget::OnImportReferenceClicked()
@@ -3246,6 +3291,12 @@ void UInteriorScreenWidget::OnRemoveReferenceClicked()
 	}
 }
 
+void UInteriorScreenWidget::OnReferenceLockChanged(bool bIsChecked)
+{
+	if (bRefreshingReference) return;
+	if (ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>()) PC->SetReferenceImageUnlocked(!bIsChecked);
+}
+
 void UInteriorScreenWidget::OnReferenceShownChanged(bool bIsChecked)
 {
 	if (bRefreshingReference) return;
@@ -3257,74 +3308,35 @@ void UInteriorScreenWidget::OnReferenceShownChanged(bool bIsChecked)
 	RefreshReferenceImagePanel();
 }
 
-void UInteriorScreenWidget::OnReferenceLockedChanged(bool bIsChecked)
-{
-	if (bRefreshingReference) return;
-	ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>();
-	FInteriorReferenceImage Image;
-	if (!PC || !PC->GetActiveReferenceImage(Image)) return;
-	Image.bLocked = bIsChecked;
-	PC->SetActiveReferenceImage(Image);
-}
-
-void UInteriorScreenWidget::OnReferenceCropChanged(bool bIsChecked)
-{
-	if (!bRefreshingReference && FloorPlanWidget) FloorPlanWidget->SetReferenceCropMode(bIsChecked);
-}
-
-void UInteriorScreenWidget::OnReferenceScaleCommitted(const FText& Text, ETextCommit::Type CommitType)
-{
-	CommitReferenceField(EReferenceField::Scale, Text, CommitType);
-}
-
-void UInteriorScreenWidget::OnReferenceXCommitted(const FText& Text, ETextCommit::Type CommitType)
-{
-	CommitReferenceField(EReferenceField::X, Text, CommitType);
-}
-
-void UInteriorScreenWidget::OnReferenceYCommitted(const FText& Text, ETextCommit::Type CommitType)
-{
-	CommitReferenceField(EReferenceField::Y, Text, CommitType);
-}
-
-void UInteriorScreenWidget::OnReferenceOpacityCommitted(const FText& Text, ETextCommit::Type CommitType)
-{
-	CommitReferenceField(EReferenceField::Opacity, Text, CommitType);
-}
-
-void UInteriorScreenWidget::CommitReferenceField(EReferenceField Field, const FText& Text, ETextCommit::Type CommitType)
+void UInteriorScreenWidget::OnReferenceFieldCommitted(const FText& Text, ETextCommit::Type CommitType)
 {
 	if (bRefreshingReference || CommitType == ETextCommit::OnCleared) return;
-	const FString Typed = Text.ToString().TrimStartAndEnd();
-	if (Typed.IsEmpty() || !Typed.IsNumeric())
-	{
-		RefreshReferenceImagePanel();
-		return;
-	}
-	const double Value = FCString::Atod(*Typed);
-	if (!FMath::IsFinite(Value)) return;
-
 	ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>();
 	FInteriorReferenceImage Image;
 	if (!PC || !PC->GetActiveReferenceImage(Image)) return;
-	const FBox2D Frame = PC->GetReferenceImageFrame();
 	const double ToUnits = 100.0 / FMath::Max(PC->GetFootprintUnitCm(), 0.0001f);
-	switch (Field)
+	// A box that does not hold a number leaves its value alone.
+	const auto Read = [](const UEditableTextBox* Box, double& Out)
 	{
-	case EReferenceField::Scale:
-		if (Value > 0.0) Image.Width = static_cast<float>(FMath::Max(1.0, Frame.GetSize().X) * Value / 100.0);
-		break;
-	case EReferenceField::X:
-		Image.Center.X = Frame.GetCenter().X + Value * ToUnits;
-		break;
-	case EReferenceField::Y:
-		Image.Center.Y = Frame.GetCenter().Y + Value * ToUnits;
-		break;
-	case EReferenceField::Opacity:
-		Image.Opacity = static_cast<float>(Value / 100.0);
-		break;
-	}
+		const FString Typed = Box ? Box->GetText().ToString().TrimStartAndEnd() : FString();
+		if (Typed.IsEmpty() || !Typed.IsNumeric()) return false;
+		Out = FCString::Atod(*Typed);
+		return FMath::IsFinite(Out);
+	};
+	FVector2D FrameCentre = FVector2D::ZeroVector;
+	double FrameWidth = 1.0;
+	PC->GetActiveReferenceFrame(FrameCentre, FrameWidth);
+	double Value = 0;
+	if (Read(ReferenceScaleBox, Value) && Value > 0.0) Image.Width = static_cast<float>(Value / 100.0 * FrameWidth);
+	if (Read(ReferenceXBox, Value)) Image.Center.X = FrameCentre.X + Value * ToUnits;
+	if (Read(ReferenceYBox, Value)) Image.Center.Y = FrameCentre.Y + Value * ToUnits;
+	if (Read(ReferenceOpacityBox, Value)) Image.Opacity = static_cast<float>(Value / 100.0);
+	if (Read(ReferenceCropLeftBox, Value)) Image.CropLeft = static_cast<float>(Value / 100.0);
+	if (Read(ReferenceCropRightBox, Value)) Image.CropRight = static_cast<float>(Value / 100.0);
+	if (Read(ReferenceCropTopBox, Value)) Image.CropTop = static_cast<float>(Value / 100.0);
+	if (Read(ReferenceCropBottomBox, Value)) Image.CropBottom = static_cast<float>(Value / 100.0);
 	PC->SetActiveReferenceImage(Image);
+	// The boxes show what was kept (an opacity out of range comes back corrected).
 	RefreshReferenceImagePanel();
 }
 

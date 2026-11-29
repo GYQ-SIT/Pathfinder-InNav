@@ -227,39 +227,6 @@ void UInteriorFloorPlanWidget::NativeConstruct()
 		InteriorGen ? InteriorGen->GetActiveFloor() : INDEX_NONE);
 }
 
-void UInteriorFloorPlanWidget::SetReferenceCropMode(bool bEnabled)
-{
-	CropBuildingId = bEnabled && InteriorGen ? InteriorGen->GetLoadedBuildingId() : FString();
-	CropLevel = bEnabled && InteriorGen ? InteriorGen->GetActiveFloor() : INDEX_NONE;
-	InvalidateLayoutAndVolatility();
-}
-
-bool UInteriorFloorPlanWidget::IsReferenceCropMode() const
-{
-	return InteriorGen && !CropBuildingId.IsEmpty() && CropBuildingId == InteriorGen->GetLoadedBuildingId()
-		&& CropLevel == InteriorGen->GetActiveFloor();
-}
-
-const FInteriorReferenceImage* UInteriorFloorPlanWidget::EditableReferenceImage() const
-{
-	if (!PlayerController || PlayerController->IsInteriorInspectionEnabled() || !InteriorGen) return nullptr;
-	const FInteriorReferenceImage* Image = InteriorGen->GetReferenceImage(InteriorGen->GetActiveFloor());
-	return Image && Image->bVisible && !Image->bLocked && ReferenceImageTexture && Image->Path == ReferenceImagePath
-		? Image : nullptr;
-}
-
-FVector2D UInteriorFloorPlanWidget::ReferenceImageSize(const FInteriorReferenceImage& Image) const
-{
-	const double Aspect = static_cast<double>(ReferenceImageTexture->GetSizeY()) / ReferenceImageTexture->GetSizeX();
-	return FVector2D(Image.Width, Image.Width * Aspect);
-}
-
-bool UInteriorFloorPlanWidget::IsReferenceDragValid(const FInteriorReferenceImage* Image) const
-{
-	return ReferenceDrag && Image && *Image == ReferenceDrag->Start && InteriorGen
-		&& ReferenceDrag->BuildingId == InteriorGen->GetLoadedBuildingId() && ReferenceDrag->Level == InteriorGen->GetActiveFloor();
-}
-
 FReply UInteriorFloorPlanWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
 	if (InMouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
@@ -273,20 +240,10 @@ FReply UInteriorFloorPlanWidget::NativeOnMouseButtonDown(const FGeometry& InGeom
 	if (PlayerController && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
 		const FVector2D LocalPosition = InGeometry.AbsoluteToLocal(InMouseEvent.GetScreenSpacePosition());
-		if (const FInteriorReferenceImage* Image = EditableReferenceImage())
+		// The unlocked reference picture takes the mouse first: a press on it moves it, a press on a corner scales it.
+		if (TryBeginReferenceDrag(LocalPosition, InGeometry.GetLocalSize()))
 		{
-			const FVector2D Point = LocalPositionToFootprintPoint(LocalPosition, InGeometry.GetLocalSize());
-			const FVector2D Size = ReferenceImageSize(*Image);
-			const FVector2D UV = (Point - Image->Center) / Size + FVector2D(0.5, 0.5);
-			const bool bCrop = IsReferenceCropMode();
-			const FBox2D Bounds = bCrop ? FBox2D(FVector2D::ZeroVector, FVector2D(1.0, 1.0)) : Image->Crop;
-			if (Bounds.IsInsideOrOn(UV))
-			{
-				ReferenceDrag = FReferenceDrag{*Image, *Image, Point, FBox2D(ForceInit),
-					InteriorGen->GetLoadedBuildingId(), InteriorGen->GetActiveFloor(), bCrop};
-				return FReply::Handled().CaptureMouse(TakeWidget());
-			}
-			if (bCrop) return FReply::Handled();
+			return FReply::Handled().CaptureMouse(TakeWidget());
 		}
 		UE_LOG(LogTemp, Warning,
 			TEXT("[Navigation] 2D left click: local=(%.2f, %.2f) size=(%.2f, %.2f) selecting=%s"),
@@ -521,22 +478,9 @@ FReply UInteriorFloorPlanWidget::NativeOnMouseButtonDown(const FGeometry& InGeom
 
 FReply UInteriorFloorPlanWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
-	if (ReferenceDrag && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && ReferenceDrag != EReferenceDrag::None)
 	{
-		const bool bValid = IsReferenceDragValid(EditableReferenceImage());
-		FReferenceDrag Drag = MoveTemp(*ReferenceDrag);
-		ReferenceDrag.Reset();
-		if (bValid)
-		{
-			if (Drag.bCrop && Drag.CropPreview.GetSize().X >= InteriorReferenceImage::MinCropFraction
-				&& Drag.CropPreview.GetSize().Y >= InteriorReferenceImage::MinCropFraction)
-			{
-				Drag.Preview.Crop = Drag.CropPreview;
-				SetReferenceCropMode(false);
-			}
-			PlayerController->SetActiveReferenceImage(Drag.Preview);
-		}
-		InvalidateLayoutAndVolatility();
+		EndReferenceDrag();
 		return FReply::Handled().ReleaseMouseCapture();
 	}
 	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && bIsDraggingPrefab)
@@ -701,8 +645,6 @@ void UInteriorFloorPlanWidget::NativeOnMouseCaptureLost(const FCaptureLostEvent&
 {
 	bIsPanning = false;
 	FinishEditDrag();
-	ReferenceDrag.Reset();
-	InvalidateLayoutAndVolatility();
 	Super::NativeOnMouseCaptureLost(CaptureLostEvent);
 }
 
@@ -712,33 +654,14 @@ FReply UInteriorFloorPlanWidget::NativeOnMouseMove(const FGeometry& InGeometry, 
 	bHasPointer = true;
 	PointerLocal = InGeometry.AbsoluteToLocal(InMouseEvent.GetScreenSpacePosition());
 	bPointerShift = InMouseEvent.IsShiftDown();
-	if (ReferenceDrag)
+	if (ReferenceDrag != EReferenceDrag::None)
 	{
-		if (!IsReferenceDragValid(EditableReferenceImage()) || !InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
+		if (!InMouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
 		{
-			ReferenceDrag.Reset();
-			InvalidateLayoutAndVolatility();
+			EndReferenceDrag();
 			return FReply::Handled().ReleaseMouseCapture();
 		}
-		FReferenceDrag& Drag = *ReferenceDrag;
-		const FVector2D Point = LocalPositionToFootprintPoint(PointerLocal, InGeometry.GetLocalSize());
-		if (Drag.bCrop)
-		{
-			const FVector2D Size = ReferenceImageSize(Drag.Start);
-			const auto ToUV = [&](const FVector2D& Position)
-			{
-				const FVector2D UV = (Position - Drag.Start.Center) / Size + FVector2D(0.5, 0.5);
-				return FVector2D(FMath::Clamp(UV.X, 0.0, 1.0), FMath::Clamp(UV.Y, 0.0, 1.0));
-			};
-			Drag.CropPreview = FBox2D(ForceInit);
-			Drag.CropPreview += ToUV(Drag.StartPoint);
-			Drag.CropPreview += ToUV(Point);
-		}
-		else
-		{
-			Drag.Preview.Center = Drag.Start.Center + Point - Drag.StartPoint;
-		}
-		InvalidateLayoutAndVolatility();
+		UpdateReferenceDrag(PointerLocal, InGeometry.GetLocalSize());
 		return FReply::Handled();
 	}
 	if (bIsDraggingPrefab)
@@ -974,22 +897,7 @@ FReply UInteriorFloorPlanWidget::NativeOnMouseMove(const FGeometry& InGeometry, 
 
 FReply UInteriorFloorPlanWidget::NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
-	if (ReferenceDrag || bIsDraggingPrefab || bIsResizingRoom) return FReply::Handled();
-	if (const FInteriorReferenceImage* Image = EditableReferenceImage(); Image && !IsReferenceCropMode())
-	{
-		const FVector2D Point = LocalPositionToFootprintPoint(InGeometry.AbsoluteToLocal(InMouseEvent.GetScreenSpacePosition()), InGeometry.GetLocalSize());
-		const FVector2D UV = (Point - Image->Center) / ReferenceImageSize(*Image) + FVector2D(0.5, 0.5);
-		if (Image->Crop.IsInsideOrOn(UV))
-		{
-			FInteriorReferenceImage Scaled = *Image;
-			const float Width = FMath::Clamp(Image->Width * FMath::Pow(1.1f, InMouseEvent.GetWheelDelta()), 0.01f, 9999999.f);
-			Scaled.Center = Point + (Image->Center - Point) * (Width / Image->Width);
-			Scaled.Width = Width;
-			PlayerController->SetActiveReferenceImage(Scaled);
-			InvalidateLayoutAndVolatility();
-			return FReply::Handled();
-		}
-	}
+	if (bIsDraggingPrefab || bIsResizingRoom) return FReply::Handled();
 	constexpr float ZoomStep = 0.1f;
 	constexpr float MinZoom = 0.2f;
 	constexpr float MaxZoom = 5.f;
@@ -1694,59 +1602,13 @@ int32 UInteriorFloorPlanWidget::NativePaint(const FPaintArgs& Args, const FGeome
 			return ViewWorldToLocal(WorldPoint, Origin, PixelsPerUnit, WidgetSize);
 		};
 
-	// ---- Reference image (PAT-201): under the drawing, never part of it ----
-	const FInteriorReferenceImage* Image = InteriorGen->GetReferenceImage(InteriorGen->GetActiveFloor());
-	if (Image && Image->bVisible)
-	{
-		if (Image->Path != ReferenceImagePath && Image->Path != ReferenceImageFailedPath)
-		{
-			ReferenceImageTexture = FPaths::FileExists(Image->Path) ? FImageUtils::ImportFileAsTexture2D(Image->Path) : nullptr;
-			ReferenceImagePath = ReferenceImageTexture ? Image->Path : FString();
-			ReferenceImageFailedPath = ReferenceImageTexture ? FString() : Image->Path;
-			if (ReferenceImageTexture)
-			{
-				ReferenceImageBrush = FSlateBrush();
-				ReferenceImageBrush.SetResourceObject(ReferenceImageTexture);
-				ReferenceImageBrush.ImageSize = FVector2f(ReferenceImageTexture->GetSizeX(), ReferenceImageTexture->GetSizeY());
-				ReferenceImageBrush.DrawAs = ESlateBrushDrawType::Image;
-			}
-		}
-	}
-	const bool bDrawImage = Image && Image->bVisible && ReferenceImageTexture && Image->Path == ReferenceImagePath && ReferenceImageTexture->GetSizeX() > 0;
-	const bool bImageOnTop = bDrawImage && !Image->bLocked && (!PlayerController || !PlayerController->IsInteriorInspectionEnabled());
-	const auto DrawImage = [&](int32 ImageLayer)
-	{
-		const bool bPreview = IsReferenceDragValid(Image);
-		const FInteriorReferenceImage& Item = bPreview ? ReferenceDrag->Preview : *Image;
-		const FVector2D Size = ReferenceImageSize(Item);
-		const FBox2D Full(FVector2D::ZeroVector, FVector2D(1.0, 1.0));
-		const FBox2D Crop = bImageOnTop && IsReferenceCropMode() ? Full : Item.Crop;
-		const FVector2D Center = Item.Center + (Crop.GetCenter() - FVector2D(0.5, 0.5)) * Size;
-		const FVector2D PixelSize = Size * Crop.GetSize() * Scale * PixelsPerUnit;
-		const FVector2D CenterLocal = WorldToLocal((Center + Building->BuildingOffset) * Scale);
-		ReferenceImageBrush.SetUVRegion(Crop);
-		FSlateDrawElement::MakeRotatedBox(OutDrawElements, ImageLayer,
-			AllottedGeometry.ToPaintGeometry(FVector2f(PixelSize), FSlateLayoutTransform(CenterLocal - PixelSize * 0.5)),
-			&ReferenceImageBrush, ESlateDrawEffect::None, FMath::DegreesToRadians(90.f * ViewQuarterTurns), FVector2f(PixelSize) * 0.5f,
-			FSlateDrawElement::RelativeToElement, FLinearColor(1.f, 1.f, 1.f, bImageOnTop ? 0.5f : Item.Opacity));
-		if (bImageOnTop)
-		{
-			const FBox2D RimUV = bPreview && ReferenceDrag->CropPreview.bIsValid ? ReferenceDrag->CropPreview : Crop;
-			TArray<FVector2D> Rim = { RimUV.Min, FVector2D(RimUV.Max.X, RimUV.Min.Y), RimUV.Max, FVector2D(RimUV.Min.X, RimUV.Max.Y), RimUV.Min };
-			for (FVector2D& Point : Rim)
-			{
-				const FVector2D At = Item.Center + (Point - FVector2D(0.5, 0.5)) * Size;
-				Point = WorldToLocal((At + Building->BuildingOffset) * Scale);
-			}
-			FSlateDrawElement::MakeLines(OutDrawElements, ImageLayer + 1, AllottedGeometry.ToPaintGeometry(), Rim,
-				ESlateDrawEffect::None, FLinearColor(0.2f, 0.65f, 1.f, 1.f), true, 2.f);
-		}
-	};
-
 	// ---- Floor 1 indoor/outdoor context ----
 	// Blue is the selectable campus area. The exact building footprint is overlaid in dark gray
 	// and reinforced by the heavy black boundary below. Keeping this behind
 	// rooms, routes and markers makes the location type clear without obscuring editor content.
+	// With a picture shown on the floor, the dark floor is not drawn: under it the picture looked dim even at full opacity.
+	const FInteriorReferenceImage* ReferenceImage = InteriorGen->GetReferenceImage(InteriorGen->GetActiveFloor());
+	const bool bReferenceImageShown = ReferenceImage && ReferenceImage->bVisible;
 	if (InteriorGen->GetActiveFloor() == 1)
 	{
 		const FSlateBrush* AreaBrush = FCoreStyle::Get().GetBrush(TEXT("GenericWhiteBox"));
@@ -1763,8 +1625,8 @@ int32 UInteriorFloorPlanWidget::NativePaint(const FPaintArgs& Args, const FGeome
 		}
 
 		TArray<int32> TriangleIndices;
-		if (!bDrawImage) TriangulatePolygon(Building->GetFootprint(), TriangleIndices);
-		if (!TriangleIndices.IsEmpty())
+		TriangulatePolygon(Building->GetFootprint(), TriangleIndices);
+		if (!TriangleIndices.IsEmpty() && !bReferenceImageShown)
 		{
 			TArray<FSlateVertex> Vertices;
 			Vertices.Reserve(Building->GetFootprint().Num());
@@ -1787,7 +1649,39 @@ int32 UInteriorFloorPlanWidget::NativePaint(const FPaintArgs& Args, const FGeome
 		}
 	}
 
-	if (bDrawImage && !bImageOnTop) DrawImage(LayerId);
+	// ---- Reference image (PAT-201): under the drawing, never part of it ----
+	const bool bReferenceImageUnlocked = bReferenceImageShown && PlayerController && PlayerController->IsReferenceImageUnlocked();
+	if (const FInteriorReferenceImage* Image = ReferenceImage; Image && Image->bVisible)
+	{
+		if (Image->Path != ReferenceImagePath && Image->Path != ReferenceImageFailedPath)
+		{
+			ReferenceImageTexture = FPaths::FileExists(Image->Path) ? FImageUtils::ImportFileAsTexture2D(Image->Path) : nullptr;
+			ReferenceImagePath = ReferenceImageTexture ? Image->Path : FString();
+			ReferenceImageFailedPath = ReferenceImageTexture ? FString() : Image->Path;
+			if (ReferenceImageTexture)
+			{
+				ReferenceImageBrush = FSlateBrush();
+				ReferenceImageBrush.SetResourceObject(ReferenceImageTexture);
+				ReferenceImageBrush.ImageSize = FVector2f(ReferenceImageTexture->GetSizeX(), ReferenceImageTexture->GetSizeY());
+				ReferenceImageBrush.DrawAs = ESlateBrushDrawType::Image;
+			}
+		}
+		if (!bReferenceImageUnlocked && ReferenceImageTexture && Image->Path == ReferenceImagePath && ReferenceImageTexture->GetSizeX() > 0)
+		{
+			const float Aspect = static_cast<float>(ReferenceImageTexture->GetSizeY()) / static_cast<float>(ReferenceImageTexture->GetSizeX());
+			// Only what is left after the crop is drawn: its box, and the same part of the picture.
+			FVector2D VisibleMin, VisibleMax;
+			GetReferenceVisibleBounds(*Image, Aspect, VisibleMin, VisibleMax);
+			const FVector2D PixelSize((VisibleMax - VisibleMin) * Scale * PixelsPerUnit);
+			const FVector2D CenterLocal = WorldToLocal(((VisibleMin + VisibleMax) * 0.5 + Building->BuildingOffset) * Scale);
+			ReferenceImageCropBrush = ReferenceImageBrush;
+			ReferenceImageCropBrush.SetUVRegion(FBox2f(FVector2f(Image->CropLeft, Image->CropTop), FVector2f(1.f - Image->CropRight, 1.f - Image->CropBottom)));
+			// Turned with the view, about its own middle, like the connector icons.
+			FSlateDrawElement::MakeRotatedBox(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(FVector2f(PixelSize), FSlateLayoutTransform(CenterLocal - PixelSize * 0.5)),
+				&ReferenceImageCropBrush, ESlateDrawEffect::None, FMath::DegreesToRadians(90.f * ViewQuarterTurns), FVector2f(PixelSize) * 0.5f,
+				FSlateDrawElement::RelativeToElement, FLinearColor(1.f, 1.f, 1.f, Image->Opacity));
+		}
+	}
 
 	// ---- Building boundary ----
 	if (!PlayerController || PlayerController->IsBoundaryVisible())
@@ -2375,6 +2269,178 @@ int32 UInteriorFloorPlanWidget::NativePaint(const FPaintArgs& Args, const FGeome
 		const TArray<FVector2D> Rim = { Min, FVector2D(Max.X, Min.Y), Max, FVector2D(Min.X, Max.Y), Min };
 		FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 10, AllottedGeometry.ToPaintGeometry(), Rim, ESlateDrawEffect::None, FLinearColor(0.2f, 0.6f, 1.f, 0.9f), true, 1.5f);
 	}
-	if (bImageOnTop) DrawImage(LayerId + 11);
-	return LayerId + (bImageOnTop ? 12 : 11);
+	// ---- The unlocked reference image: on top of everything, half clear, with its outline and the corners to scale it by ----
+	if (bReferenceImageUnlocked && ReferenceImageTexture && ReferenceImage->Path == ReferenceImagePath && ReferenceImageTexture->GetSizeX() > 0)
+	{
+		const float Aspect = static_cast<float>(ReferenceImageTexture->GetSizeY()) / static_cast<float>(ReferenceImageTexture->GetSizeX());
+		const FVector2D PixelSize(ReferenceImage->Width * Scale * PixelsPerUnit, ReferenceImage->Width * Aspect * Scale * PixelsPerUnit);
+		const FVector2D CenterLocal = WorldToLocal((ReferenceImage->Center + Building->BuildingOffset) * Scale);
+		// A cropped picture: the part that is cut away stays faintly visible, so it is seen what a crop takes off (and can be dragged back).
+		if (ReferenceImage->HasCrop())
+		{
+			FSlateDrawElement::MakeRotatedBox(OutDrawElements, LayerId + 12, AllottedGeometry.ToPaintGeometry(FVector2f(PixelSize), FSlateLayoutTransform(CenterLocal - PixelSize * 0.5)),
+				&ReferenceImageBrush, ESlateDrawEffect::None, FMath::DegreesToRadians(90.f * ViewQuarterTurns), FVector2f(PixelSize) * 0.5f,
+				FSlateDrawElement::RelativeToElement, FLinearColor(1.f, 1.f, 1.f, 0.15f));
+		}
+		FVector2D VisibleMin, VisibleMax;
+		GetReferenceVisibleBounds(*ReferenceImage, Aspect, VisibleMin, VisibleMax);
+		const FVector2D VisiblePixelSize((VisibleMax - VisibleMin) * Scale * PixelsPerUnit);
+		const FVector2D VisibleCentreLocal = WorldToLocal(((VisibleMin + VisibleMax) * 0.5 + Building->BuildingOffset) * Scale);
+		ReferenceImageCropBrush = ReferenceImageBrush;
+		ReferenceImageCropBrush.SetUVRegion(FBox2f(FVector2f(ReferenceImage->CropLeft, ReferenceImage->CropTop), FVector2f(1.f - ReferenceImage->CropRight, 1.f - ReferenceImage->CropBottom)));
+		FSlateDrawElement::MakeRotatedBox(OutDrawElements, LayerId + 12, AllottedGeometry.ToPaintGeometry(FVector2f(VisiblePixelSize), FSlateLayoutTransform(VisibleCentreLocal - VisiblePixelSize * 0.5)),
+			&ReferenceImageCropBrush, ESlateDrawEffect::None, FMath::DegreesToRadians(90.f * ViewQuarterTurns), FVector2f(VisiblePixelSize) * 0.5f,
+			FSlateDrawElement::RelativeToElement, FLinearColor(1.f, 1.f, 1.f, 0.5f));
+		const FVector2D Corners[4] = { VisibleMin, FVector2D(VisibleMax.X, VisibleMin.Y), VisibleMax, FVector2D(VisibleMin.X, VisibleMax.Y) };
+		TArray<FVector2D> Outline;
+		for (const FVector2D& Corner : Corners) Outline.Add(WorldToLocal((Corner + Building->BuildingOffset) * Scale));
+		const FVector2D FirstCorner = Outline[0];
+		Outline.Add(FirstCorner);
+		FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 13, AllottedGeometry.ToPaintGeometry(), Outline, ESlateDrawEffect::None, FLinearColor(0.2f, 0.75f, 1.f, 1.f), true, 2.f);
+		const FSlateBrush* HandleBrush = FCoreStyle::Get().GetBrush(TEXT("GenericWhiteBox"));
+		for (int32 Index = 0; Index < 4; ++Index)
+		{
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 14, AllottedGeometry.ToPaintGeometry(FVector2f(12.f, 12.f), FSlateLayoutTransform(Outline[Index] - FVector2D(6.0, 6.0))),
+				HandleBrush, ESlateDrawEffect::None, FLinearColor(0.2f, 0.75f, 1.f, 1.f));
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 15, AllottedGeometry.ToPaintGeometry(FVector2f(6.f, 6.f), FSlateLayoutTransform(Outline[Index] - FVector2D(3.0, 3.0))),
+				HandleBrush, ESlateDrawEffect::None, FLinearColor::White);
+		}
+		// The middle of each edge: a handle to crop that side (orange, to tell it from the corners that scale).
+		for (int32 Index = 0; Index < 4; ++Index)
+		{
+			const FVector2D EdgeMiddle = WorldToLocal(((Corners[Index] + Corners[(Index + 1) % 4]) * 0.5 + Building->BuildingOffset) * Scale);
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 14, AllottedGeometry.ToPaintGeometry(FVector2f(12.f, 12.f), FSlateLayoutTransform(EdgeMiddle - FVector2D(6.0, 6.0))),
+				HandleBrush, ESlateDrawEffect::None, FLinearColor(1.f, 0.62f, 0.1f, 1.f));
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 15, AllottedGeometry.ToPaintGeometry(FVector2f(4.f, 4.f), FSlateLayoutTransform(EdgeMiddle - FVector2D(2.0, 2.0))),
+				HandleBrush, ESlateDrawEffect::None, FLinearColor::White);
+		}
+		return LayerId + 16;
+	}
+	return LayerId + 11;
+}
+
+FVector2D UInteriorFloorPlanWidget::FootprintPointToLocalPosition(const FVector2D& FootprintPoint, const FVector2D& WidgetSize) const
+{
+	APolyBuilding* Building = (InteriorGen && Generator) ? Generator->FindBuildingById(InteriorGen->GetLoadedBuildingId()) : nullptr;
+	if (!Building || Generator->GetScale() <= KINDA_SMALL_NUMBER) return FVector2D::ZeroVector;
+	FVector2D Origin;
+	float PixelsPerUnit;
+	ComputeViewTransform(WidgetSize, Origin, PixelsPerUnit);
+	return ViewWorldToLocal((FootprintPoint + Building->BuildingOffset) * Generator->GetScale(), Origin, PixelsPerUnit, WidgetSize);
+}
+
+void UInteriorFloorPlanWidget::GetReferenceVisibleBounds(const FInteriorReferenceImage& Image, float Aspect, FVector2D& OutMin, FVector2D& OutMax)
+{
+	const FVector2D Half(Image.Width * 0.5f, Image.Width * Aspect * 0.5f);
+	const FVector2D FullMin = Image.Center - Half;
+	const FVector2D FullSize = Half * 2.0;
+	// Image.CropLeft/Right run along footprint X, Top/Bottom along footprint Y: the picture's own axes, as they are drawn.
+	OutMin = FullMin + FVector2D(FullSize.X * Image.CropLeft, FullSize.Y * Image.CropTop);
+	OutMax = FullMin + FullSize - FVector2D(FullSize.X * Image.CropRight, FullSize.Y * Image.CropBottom);
+}
+
+FInteriorReferenceImage UInteriorFloorPlanWidget::CropReferenceImageEdge(const FInteriorReferenceImage& Image, float Aspect, int32 Edge, const FVector2D& Point)
+{
+	FInteriorReferenceImage Result = Image;
+	// Where the pointer is on the whole picture, 0 to 1 along each of its axes; that side is cut there.
+	const FVector2D Half(Image.Width * 0.5, Image.Width * Aspect * 0.5);
+	const FVector2D U = (Point - (Image.Center - Half)) / FVector2D(FMath::Max(Half.X * 2.0, 1.e-9), FMath::Max(Half.Y * 2.0, 1.e-9));
+	constexpr float MinLeft = InteriorReferenceImage::MinVisibleFraction;
+	switch (Edge)
+	{
+	case 0: Result.CropLeft = FMath::Clamp(static_cast<float>(U.X), 0.f, 1.f - MinLeft - Image.CropRight); break;
+	case 1: Result.CropTop = FMath::Clamp(static_cast<float>(U.Y), 0.f, 1.f - MinLeft - Image.CropBottom); break;
+	case 2: Result.CropRight = FMath::Clamp(1.f - static_cast<float>(U.X), 0.f, 1.f - MinLeft - Image.CropLeft); break;
+	default: Result.CropBottom = FMath::Clamp(1.f - static_cast<float>(U.Y), 0.f, 1.f - MinLeft - Image.CropTop); break;
+	}
+	return Result;
+}
+
+bool UInteriorFloorPlanWidget::GetReferenceImageRect(FVector2D& OutCentre, FVector2D& OutHalfSize) const
+{
+	if (!InteriorGen) return false;
+	const FInteriorReferenceImage* Image = InteriorGen->GetReferenceImage(InteriorGen->GetActiveFloor());
+	if (!Image || !Image->bVisible || !ReferenceImageTexture || Image->Path != ReferenceImagePath || ReferenceImageTexture->GetSizeX() <= 0) return false;
+	const float Aspect = static_cast<float>(ReferenceImageTexture->GetSizeY()) / static_cast<float>(ReferenceImageTexture->GetSizeX());
+	OutCentre = Image->Center;
+	OutHalfSize = FVector2D(Image->Width, Image->Width * Aspect) * 0.5;
+	return true;
+}
+
+bool UInteriorFloorPlanWidget::TryBeginReferenceDrag(const FVector2D& LocalPosition, const FVector2D& WidgetSize)
+{
+	if (!PlayerController || !PlayerController->IsReferenceImageUnlocked() || !InteriorGen) return false;
+	FVector2D Centre, Half;
+	const FInteriorReferenceImage* Image = InteriorGen->GetReferenceImage(InteriorGen->GetActiveFloor());
+	if (!Image || !GetReferenceImageRect(Centre, Half)) return false;
+	// A corner (within a few pixels of its handle) scales, the middle of an edge crops that side, the body moves. All of them are on what is left after the crop.
+	FVector2D VisibleMin, VisibleMax;
+	GetReferenceVisibleBounds(*Image, static_cast<float>(Half.Y / FMath::Max(Half.X, 1.e-9)), VisibleMin, VisibleMax);
+	const FVector2D Corners[4] = { VisibleMin, FVector2D(VisibleMax.X, VisibleMin.Y), VisibleMax, FVector2D(VisibleMin.X, VisibleMax.Y) };
+	for (const FVector2D& Corner : Corners)
+	{
+		// A corner that lies on the middle of the picture (a crop of half on two sides) cannot be dragged to scale: the press falls through to the edges and the body.
+		if (FVector2D::Distance(Corner, Centre) < 0.02 * Image->Width) continue;
+		if (FVector2D::Distance(FootprintPointToLocalPosition(Corner, WidgetSize), LocalPosition) <= 12.0)
+		{
+			ReferenceDrag = EReferenceDrag::Scale;
+			ReferenceDragStartPoint = Corner;
+			ReferenceDragStartRadius = FMath::Max(FVector2D::Distance(Corner, Centre), 1.e-6);
+			ReferenceDragStartImage = *Image;
+			return true;
+		}
+	}
+	// Edge handles, in the order left, top, right, bottom.
+	const FVector2D EdgeMiddles[4] = { FVector2D(VisibleMin.X, (VisibleMin.Y + VisibleMax.Y) * 0.5), FVector2D((VisibleMin.X + VisibleMax.X) * 0.5, VisibleMin.Y),
+		FVector2D(VisibleMax.X, (VisibleMin.Y + VisibleMax.Y) * 0.5), FVector2D((VisibleMin.X + VisibleMax.X) * 0.5, VisibleMax.Y) };
+	for (int32 Edge = 0; Edge < 4; ++Edge)
+	{
+		if (FVector2D::Distance(FootprintPointToLocalPosition(EdgeMiddles[Edge], WidgetSize), LocalPosition) <= 10.0)
+		{
+			ReferenceDrag = EReferenceDrag::Crop;
+			ReferenceDragEdge = Edge;
+			ReferenceDragStartImage = *Image;
+			return true;
+		}
+	}
+	const FVector2D Point = LocalPositionToFootprintPoint(LocalPosition, WidgetSize);
+	if (Point.X >= VisibleMin.X && Point.X <= VisibleMax.X && Point.Y >= VisibleMin.Y && Point.Y <= VisibleMax.Y)
+	{
+		ReferenceDrag = EReferenceDrag::Move;
+		ReferenceDragStartPoint = Point;
+		ReferenceDragStartImage = *Image;
+		return true;
+	}
+	return false;
+}
+
+void UInteriorFloorPlanWidget::UpdateReferenceDrag(const FVector2D& LocalPosition, const FVector2D& WidgetSize)
+{
+	if (ReferenceDrag == EReferenceDrag::None || !PlayerController) return;
+	const FVector2D Point = LocalPositionToFootprintPoint(LocalPosition, WidgetSize);
+	FInteriorReferenceImage Image = ReferenceDragStartImage;
+	if (ReferenceDrag == EReferenceDrag::Move)
+	{
+		Image.Center = ReferenceDragStartImage.Center + (Point - ReferenceDragStartPoint);
+	}
+	else if (ReferenceDrag == EReferenceDrag::Crop)
+	{
+		const float Aspect = (ReferenceImageTexture && ReferenceImageTexture->GetSizeX() > 0)
+			? static_cast<float>(ReferenceImageTexture->GetSizeY()) / static_cast<float>(ReferenceImageTexture->GetSizeX()) : 1.f;
+		Image = CropReferenceImageEdge(ReferenceDragStartImage, Aspect, ReferenceDragEdge, Point);
+	}
+	else
+	{
+		// Scaled about its middle: as far from the middle as the corner was, times as wide.
+		const double Factor = FMath::Clamp(FVector2D::Distance(Point, ReferenceDragStartImage.Center) / ReferenceDragStartRadius, 0.02, 50.0);
+		Image.Width = static_cast<float>(ReferenceDragStartImage.Width * Factor);
+	}
+	PlayerController->PreviewActiveReferenceImage(Image);
+}
+
+void UInteriorFloorPlanWidget::EndReferenceDrag()
+{
+	if (ReferenceDrag == EReferenceDrag::None) return;
+	ReferenceDrag = EReferenceDrag::None;
+	if (PlayerController) PlayerController->CommitActiveReferenceImage();
 }

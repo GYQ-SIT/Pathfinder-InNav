@@ -430,20 +430,9 @@ private:
 	UFUNCTION()
 	void OnReferenceShownChanged(bool bIsChecked);
 	UFUNCTION()
-	void OnReferenceLockedChanged(bool bIsChecked);
+	void OnReferenceLockChanged(bool bIsChecked);
 	UFUNCTION()
-	void OnReferenceCropChanged(bool bIsChecked);
-	UFUNCTION()
-	void OnReferenceScaleCommitted(const FText& Text, ETextCommit::Type CommitType);
-	UFUNCTION()
-	void OnReferenceXCommitted(const FText& Text, ETextCommit::Type CommitType);
-	UFUNCTION()
-	void OnReferenceYCommitted(const FText& Text, ETextCommit::Type CommitType);
-	UFUNCTION()
-	void OnReferenceOpacityCommitted(const FText& Text, ETextCommit::Type CommitType);
-	enum class EReferenceField : uint8 { Scale, X, Y, Opacity };
-	void CommitReferenceField(EReferenceField Field, const FText& Text, ETextCommit::Type CommitType);
-	UFUNCTION()
+	void OnReferenceFieldCommitted(const FText& Text, ETextCommit::Type CommitType);
 	void RefreshReferenceImagePanel();
 	bool bRefreshingReference = false;
 	UFUNCTION()
@@ -909,11 +898,10 @@ private:
 	UButton* RemoveReferenceButton = nullptr;
 	UPROPERTY()
 	UCheckBox* ReferenceShownCheckBox = nullptr;
+	// Locked (ticked, the usual): the image lies under the drawing. Unticked: it is on top, half clear, and can be moved and scaled with the mouse.
 	UPROPERTY()
-	UCheckBox* ReferenceLockedCheckBox = nullptr;
-	UPROPERTY()
-	UCheckBox* ReferenceCropCheckBox = nullptr;
-	// Width, centre X, centre Y (metres) and opacity (per cent), shown only while the floor has an image.
+	UCheckBox* ReferenceLockCheckBox = nullptr;
+	// Scale (per cent of the building's width), Position (X and Y in metres from the middle of the building) and opacity (per cent), shown only while the floor has an image.
 	UPROPERTY()
 	UVerticalBox* ReferenceFieldsBox = nullptr;
 	UPROPERTY()
@@ -924,6 +912,15 @@ private:
 	UEditableTextBox* ReferenceYBox = nullptr;
 	UPROPERTY()
 	UEditableTextBox* ReferenceOpacityBox = nullptr;
+	// Crop (per cent of the whole picture cut away from each side).
+	UPROPERTY()
+	UEditableTextBox* ReferenceCropLeftBox = nullptr;
+	UPROPERTY()
+	UEditableTextBox* ReferenceCropRightBox = nullptr;
+	UPROPERTY()
+	UEditableTextBox* ReferenceCropTopBox = nullptr;
+	UPROPERTY()
+	UEditableTextBox* ReferenceCropBottomBox = nullptr;
 	UPROPERTY()
 	UEditableTextBox* FloorFromBox = nullptr;
 	UPROPERTY()
