@@ -439,6 +439,7 @@ void FMobileRealSource::IndexProject(FProject& Project)
 		for (auto& Point : Campus.Outline) Point += Campus.Offset;
 		Project.Campus.Buildings.Add(MoveTemp(Campus));
 		Project.Site.LevelCount = FMath::Max(Project.Site.LevelCount, Count);
+		Building.FloorHeightMeters = Number(Json, TEXT("floorHeight"), Number(Project.Json, TEXT("floorHeight"), 300.0)) / 100.0;
 		Project.Buildings.Add(MoveTemp(Building));
 	}
 	Project.Site.BuildingCount = Project.Buildings.Num(); Project.Categories.Sort();

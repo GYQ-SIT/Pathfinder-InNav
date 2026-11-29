@@ -42,6 +42,7 @@ struct FMobileBuilding
 	FString Id;
 	FString Name;
 	TArray<FMobileLevel> Levels;
+	double FloorHeightMeters = 0.0;
 };
 
 struct FMobilePlace

@@ -270,6 +270,8 @@ private:
 	UFUNCTION()
 	void SetBarometerBaseline();
 	UFUNCTION()
+	void ConfirmBarometerFloor();
+	UFUNCTION()
 	void OnLocateClicked();
 	// The compass appears once the map is turned (a twist of two fingers, or Shift and a drag with a mouse), turns with it, and a tap turns the map back.
 	UFUNCTION()
@@ -414,6 +416,11 @@ private:
 	UTextBlock* BarometerLabel = nullptr;
 	UPROPERTY()
 	UButton* BarometerBaselineButton = nullptr;
+	UPROPERTY()
+	UButton* BarometerConfirmButton = nullptr;
+	TOptional<int32> BarometerCandidate;
+	int32 BarometerStableSamples = 0;
+	double BarometerCandidateHeight = 0.0;
 
 	TOptional<double> BarometerPressure;
 	TOptional<double> BarometerBaseline;

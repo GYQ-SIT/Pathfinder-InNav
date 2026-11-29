@@ -2065,6 +2065,9 @@ void UMobileAppWidget::ApplyMap()
 		LevelPopupList->ClearChildren();
 		BarometerLabel = nullptr;
 		BarometerBaselineButton = nullptr;
+		BarometerConfirmButton = nullptr;
+		BarometerCandidate.Reset();
+		BarometerStableSamples = 0;
 		if (bLevelPopupOpen)
 		{
 			for (const FMobileBuilding& Building : Source->ListBuildings(SiteId))
@@ -2102,6 +2105,10 @@ void UMobileAppWidget::ApplyMap()
 			BarometerBaselineButton->SetContent(MakeText(WidgetTree, FString(), TEXT("Set this floor as zero"), 12.f, Ink));
 			BarometerBaselineButton->OnClicked.AddUniqueDynamic(this, &UMobileAppWidget::SetBarometerBaseline);
 			LevelPopupList->AddChildToVerticalBox(BarometerBaselineButton)->SetPadding(FMargin(8.f, 0.f, 8.f, 5.f));
+			BarometerConfirmButton = WidgetTree->ConstructWidget<UButton>();
+			BarometerConfirmButton->SetContent(MakeText(WidgetTree, FString(), TEXT("Confirm estimated floor"), 12.f, Ink));
+			BarometerConfirmButton->OnClicked.AddUniqueDynamic(this, &UMobileAppWidget::ConfirmBarometerFloor);
+			LevelPopupList->AddChildToVerticalBox(BarometerConfirmButton)->SetPadding(FMargin(8.f, 0.f, 8.f, 5.f));
 			BarometerPollSeconds = 0.f;
 			UpdateBarometer(0.f);
 #endif
@@ -2213,8 +2220,18 @@ void UMobileAppWidget::SetBarometerBaseline()
 	BarometerSite = SiteId;
 	BarometerBuilding = MapBuildingId;
 	BarometerLevel = MapLevel;
+	BarometerCandidate.Reset();
+	BarometerStableSamples = 0;
 	BarometerPollSeconds = 0.f;
 	UpdateBarometer(0.f);
+}
+
+void UMobileAppWidget::ConfirmBarometerFloor()
+{
+	if (BarometerConfirmButton && BarometerConfirmButton->GetIsEnabled() && BarometerCandidate)
+	{
+		ChooseMapLevel(*BarometerCandidate);
+	}
 }
 
 void UMobileAppWidget::UpdateBarometer(float DeltaTime)
@@ -2230,6 +2247,9 @@ void UMobileAppWidget::UpdateBarometer(float DeltaTime)
 	BarometerBaselineButton->SetIsEnabled(bHasSample);
 	if (BarometerSite != SiteId || BarometerBuilding != MapBuildingId) BarometerBaseline.Reset();
 
+	TOptional<int32> Candidate;
+	double HeightChange = 0.0;
+	FString FloorLabel;
 	FString Label = BarometerPressure ? TEXT("Waiting for barometer...") : TEXT("Barometer unavailable");
 	if (bHasSample)
 	{
@@ -2239,9 +2259,41 @@ void UMobileAppWidget::UpdateBarometer(float DeltaTime)
 			const auto Height = BarometricHeightChange(*BarometerBaseline, *BarometerPressure);
 			if (Height)
 			{
-				Label += FString::Printf(TEXT("\n%+.1f m from Level %d"), *Height, BarometerLevel);
+				HeightChange = *Height;
+				Label += FString::Printf(TEXT("\n%+.1f m from Level %d"), HeightChange, BarometerLevel);
+				const auto Buildings = Source->ListBuildings(SiteId);
+				if (const auto* Building = Buildings.FindByPredicate([this](const FMobileBuilding& Item) { return Item.Id == MapBuildingId; }))
+				{
+					Candidate = EstimateBarometricFloor(*Building, BarometerLevel, HeightChange);
+					if (Candidate)
+					{
+						const auto* Floor = Building->Levels.FindByPredicate([&Candidate](const FMobileLevel& Item) { return Item.Level == *Candidate; });
+						FloorLabel = Floor ? Floor->Label : FString::FromInt(*Candidate);
+					}
+					else if (Building->FloorHeightMeters <= 0.0)
+					{
+						Label += TEXT("\nFloor heights unavailable");
+					}
+				}
 			}
 		}
+	}
+	constexpr int32 RequiredStableSamples = 8; // 4 polls per second.
+	if (Candidate != BarometerCandidate || FMath::Abs(HeightChange - BarometerCandidateHeight) > 0.25)
+	{
+		BarometerCandidate = Candidate;
+		BarometerCandidateHeight = HeightChange;
+		BarometerStableSamples = 0;
+	}
+	if (Candidate && BarometerStableSamples < RequiredStableSamples) ++BarometerStableSamples;
+	const bool bStable = Candidate && BarometerStableSamples >= RequiredStableSamples;
+	if (bStable) Label += TEXT("\nEstimated floor: ") + FloorLabel;
+	else if (Candidate) Label += TEXT("\nWaiting for reading to settle...");
+	const bool bCanConfirm = bStable && *Candidate != MapLevel;
+	if (BarometerConfirmButton)
+	{
+		BarometerConfirmButton->SetIsEnabled(bCanConfirm);
+		BarometerConfirmButton->SetVisibility(bCanConfirm ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
 	BarometerLabel->SetText(FText::FromString(Label));
 }

@@ -1,4 +1,5 @@
 #include "MobileLocationSource.h"
+#include "MobileNavSource.h"
 
 TOptional<double> BarometricHeightChange(double BaselineHpa, double CurrentHpa)
 {
@@ -10,6 +11,19 @@ TOptional<double> BarometricHeightChange(double BaselineHpa, double CurrentHpa)
 	constexpr double PressureExponent = 1.0 / 5.255;
 	return 44330.0 * (FMath::Pow(BaselineHpa / StandardPressureHpa, PressureExponent)
 		- FMath::Pow(CurrentHpa / StandardPressureHpa, PressureExponent));
+}
+
+TOptional<int32> EstimateBarometricFloor(const FMobileBuilding& Building, int32 BaselineLevel, double HeightChange)
+{
+	const double FloorHeight = Building.FloorHeightMeters;
+	if (!FMath::IsFinite(HeightChange) || !FMath::IsFinite(FloorHeight) || FloorHeight <= 0.0) return {};
+	const int32 Baseline = Building.Levels.IndexOfByPredicate([BaselineLevel](const FMobileLevel& Floor) { return Floor.Level == BaselineLevel; });
+	if (Baseline == INDEX_NONE) return {};
+	const double Offset = HeightChange / FloorHeight;
+	if (FMath::Abs(Offset) >= Building.Levels.Num()) return {};
+	const int32 Steps = FMath::RoundToInt(Offset);
+	if (!Building.Levels.IsValidIndex(Baseline + Steps) || FMath::Abs(Offset - Steps) > 0.30) return {};
+	return Building.Levels[Baseline + Steps].Level;
 }
 
 #include "Misc/CommandLine.h"

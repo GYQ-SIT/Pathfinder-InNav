@@ -22,3 +22,5 @@ TOptional<double> ParseFakeMobileHeading(const FString& CommandLine);
 
 TUniquePtr<IMobileLocationSource> MakePlatformMobileLocationSource();
 TOptional<double> BarometricHeightChange(double BaselineHpa, double CurrentHpa);
+struct FMobileBuilding;
+TOptional<int32> EstimateBarometricFloor(const FMobileBuilding& Building, int32 BaselineLevel, double HeightChange);
