@@ -10,6 +10,8 @@ public:
 	virtual TOptional<FVector2D> ReadLocation() = 0;
 	// The direction the device faces, in degrees clockwise from north (0 to 360), when the device knows it (its compass). Read often, it is cheap.
 	virtual TOptional<double> ReadHeading() { return {}; }
+	// No value means unavailable, zero means awaiting the first sensor sample.
+	virtual TOptional<double> ReadPressureHpa() { return {}; }
 };
 
 // The position the command line says to use instead of the device's GPS: -GpsFake=<latitude>,<longitude> (for testing where the device is not, e.g. at
@@ -19,3 +21,4 @@ TOptional<FVector2D> ParseFakeMobileLocation(const FString& CommandLine);
 TOptional<double> ParseFakeMobileHeading(const FString& CommandLine);
 
 TUniquePtr<IMobileLocationSource> MakePlatformMobileLocationSource();
+TOptional<double> BarometricHeightChange(double BaselineHpa, double CurrentHpa);

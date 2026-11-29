@@ -1,5 +1,17 @@
 #include "MobileLocationSource.h"
 
+TOptional<double> BarometricHeightChange(double BaselineHpa, double CurrentHpa)
+{
+	if (!FMath::IsFinite(BaselineHpa) || !FMath::IsFinite(CurrentHpa) || BaselineHpa <= 0.0 || CurrentHpa <= 0.0)
+	{
+		return {};
+	}
+	constexpr double StandardPressureHpa = 1013.25;
+	constexpr double PressureExponent = 1.0 / 5.255;
+	return 44330.0 * (FMath::Pow(BaselineHpa / StandardPressureHpa, PressureExponent)
+		- FMath::Pow(CurrentHpa / StandardPressureHpa, PressureExponent));
+}
+
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 
@@ -19,6 +31,14 @@ namespace
 			if (bStarted)
 			{
 				ULocationServices::StopLocationServices();
+			}
+			if (bBarometerStarted)
+			{
+				if (JNIEnv* Env = FAndroidApplication::GetJavaEnv())
+				{
+					static jmethodID Stop = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_StopBarometer", "()V", false);
+					FJavaWrapper::CallVoidMethod(Env, FJavaWrapper::GameActivityThis, Stop);
+				}
 			}
 			if (bHeadingStarted)
 			{
@@ -47,6 +67,21 @@ namespace
 			static jmethodID GetHeading = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_GetHeading", "()F", false);
 			const float Degrees = FJavaWrapper::CallFloatMethod(Env, FJavaWrapper::GameActivityThis, GetHeading);
 			return Degrees >= 0.f && Degrees <= 360.f ? TOptional<double>(Degrees) : TOptional<double>();
+		}
+
+		TOptional<double> ReadPressureHpa() override
+		{
+			JNIEnv* Env = FAndroidApplication::GetJavaEnv();
+			if (!Env) return {};
+			if (!bBarometerChecked)
+			{
+				bBarometerChecked = true;
+				static jmethodID Start = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_StartBarometer", "()Z", false);
+				bBarometerStarted = FJavaWrapper::CallBooleanMethod(Env, FJavaWrapper::GameActivityThis, Start);
+			}
+			if (!bBarometerStarted) return {};
+			static jmethodID Read = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_GetPressure", "()F", false);
+			return FJavaWrapper::CallFloatMethod(Env, FJavaWrapper::GameActivityThis, Read);
 		}
 
 		TOptional<FVector2D> ReadLocation() override
@@ -84,6 +119,8 @@ namespace
 		bool bRequestedPermission = false;
 		bool bStarted = false;
 		bool bHeadingStarted = false;
+		bool bBarometerChecked = false;
+		bool bBarometerStarted = false;
 	};
 }
 #endif

@@ -805,6 +805,7 @@ void UMobileAppWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	UpdateLocation(InDeltaTime);
+	UpdateBarometer(InDeltaTime);
 	// The map's list of levels and a drop-down list are not open together (two lists over one screen, and a touch has to close one of them).
 	if (bLevelPopupOpen && ((SearchPage && SearchPage->HasOpenSelect()) || (RoutePage && RoutePage->HasOpenSelect())))
 	{
@@ -2062,6 +2063,8 @@ void UMobileAppWidget::ApplyMap()
 	{
 		LevelPopupBorder->SetVisibility(bLevelPopupOpen ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 		LevelPopupList->ClearChildren();
+		BarometerLabel = nullptr;
+		BarometerBaselineButton = nullptr;
 		if (bLevelPopupOpen)
 		{
 			for (const FMobileBuilding& Building : Source->ListBuildings(SiteId))
@@ -2092,6 +2095,16 @@ void UMobileAppWidget::ApplyMap()
 					LevelPopupList->AddChildToVerticalBox(Row);
 				}
 			}
+#if PLATFORM_ANDROID
+			BarometerLabel = MakeText(WidgetTree, FString(), TEXT("Waiting for barometer..."), 12.f, Ink);
+			LevelPopupList->AddChildToVerticalBox(BarometerLabel)->SetPadding(FMargin(8.f, 5.f));
+			BarometerBaselineButton = WidgetTree->ConstructWidget<UButton>();
+			BarometerBaselineButton->SetContent(MakeText(WidgetTree, FString(), TEXT("Set this floor as zero"), 12.f, Ink));
+			BarometerBaselineButton->OnClicked.AddUniqueDynamic(this, &UMobileAppWidget::SetBarometerBaseline);
+			LevelPopupList->AddChildToVerticalBox(BarometerBaselineButton)->SetPadding(FMargin(8.f, 0.f, 8.f, 5.f));
+			BarometerPollSeconds = 0.f;
+			UpdateBarometer(0.f);
+#endif
 		}
 	}
 }
@@ -2191,6 +2204,46 @@ void UMobileAppWidget::UpdateLocation(float DeltaTime)
 		bGpsHadFixForDot = bHasGps;
 		UpdatePositionDot();
 	}
+}
+
+void UMobileAppWidget::SetBarometerBaseline()
+{
+	if (!BarometerPressure || *BarometerPressure <= 0.0) return;
+	BarometerBaseline = BarometerPressure;
+	BarometerSite = SiteId;
+	BarometerBuilding = MapBuildingId;
+	BarometerLevel = MapLevel;
+	BarometerPollSeconds = 0.f;
+	UpdateBarometer(0.f);
+}
+
+void UMobileAppWidget::UpdateBarometer(float DeltaTime)
+{
+	if (!bLevelPopupOpen || !BarometerLabel || !BarometerBaselineButton) return;
+	BarometerPollSeconds -= DeltaTime;
+	if (BarometerPollSeconds > 0.f) return;
+	BarometerPollSeconds = 0.25f;
+
+	if (!LocationSource) LocationSource = MakePlatformMobileLocationSource();
+	BarometerPressure = LocationSource ? LocationSource->ReadPressureHpa() : TOptional<double>();
+	const bool bHasSample = BarometerPressure && FMath::IsFinite(*BarometerPressure) && *BarometerPressure > 0.0;
+	BarometerBaselineButton->SetIsEnabled(bHasSample);
+	if (BarometerSite != SiteId || BarometerBuilding != MapBuildingId) BarometerBaseline.Reset();
+
+	FString Label = BarometerPressure ? TEXT("Waiting for barometer...") : TEXT("Barometer unavailable");
+	if (bHasSample)
+	{
+		Label = FString::Printf(TEXT("Pressure %.2f hPa"), *BarometerPressure);
+		if (BarometerBaseline)
+		{
+			const auto Height = BarometricHeightChange(*BarometerBaseline, *BarometerPressure);
+			if (Height)
+			{
+				Label += FString::Printf(TEXT("\n%+.1f m from Level %d"), *Height, BarometerLevel);
+			}
+		}
+	}
+	BarometerLabel->SetText(FText::FromString(Label));
 }
 
 void UMobileAppWidget::LocateMe()

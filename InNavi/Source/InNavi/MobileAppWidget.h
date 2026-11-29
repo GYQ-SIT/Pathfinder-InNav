@@ -266,6 +266,9 @@ private:
 	void OnOverviewClicked();
 	UFUNCTION()
 	void OnLevelClicked();
+	void UpdateBarometer(float DeltaTime);
+	UFUNCTION()
+	void SetBarometerBaseline();
 	UFUNCTION()
 	void OnLocateClicked();
 	// The compass appears once the map is turned (a twist of two fingers, or Shift and a drag with a mouse), turns with it, and a tap turns the map back.
@@ -407,6 +410,17 @@ private:
 	UTextBlock* SiteNameText = nullptr;
 	UPROPERTY()
 	UTextBlock* LevelLabel = nullptr;
+	UPROPERTY()
+	UTextBlock* BarometerLabel = nullptr;
+	UPROPERTY()
+	UButton* BarometerBaselineButton = nullptr;
+
+	TOptional<double> BarometerPressure;
+	TOptional<double> BarometerBaseline;
+	FString BarometerSite;
+	FString BarometerBuilding;
+	int32 BarometerLevel = 0;
+	float BarometerPollSeconds = 0.f;
 	UPROPERTY()
 	UVerticalBox* LevelPopupList = nullptr;
 	UPROPERTY()

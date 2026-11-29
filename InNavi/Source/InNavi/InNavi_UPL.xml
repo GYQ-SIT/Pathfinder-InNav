@@ -111,6 +111,43 @@
 		InNaviHasHeading = false;
 		InNaviHeading = -1.0f;
 	}
+	private android.hardware.SensorEventListener InNaviPressureListener;
+	private volatile float InNaviPressure = 0.0f;
+
+	public boolean AndroidThunkJava_StartBarometer()
+	{
+		android.hardware.SensorManager manager = (android.hardware.SensorManager)getSystemService(SENSOR_SERVICE);
+		if (manager == null) return false;
+		android.hardware.Sensor sensor = manager.getDefaultSensor(android.hardware.Sensor.TYPE_PRESSURE);
+		if (sensor == null) return false;
+		InNaviPressureListener = new android.hardware.SensorEventListener()
+		{
+			public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
+			public void onSensorChanged(android.hardware.SensorEvent event)
+			{
+				float hPa = event.values[0];
+				if (hPa > 0.0f)
+				{
+					float previous = InNaviPressure;
+					InNaviPressure = previous > 0.0f ? previous + 0.25f * (hPa - previous) : hPa;
+				}
+			}
+		};
+		return manager.registerListener(InNaviPressureListener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI);
+	}
+
+	public float AndroidThunkJava_GetPressure()
+	{
+		return InNaviPressure;
+	}
+
+	public void AndroidThunkJava_StopBarometer()
+	{
+		android.hardware.SensorManager manager = (android.hardware.SensorManager)getSystemService(SENSOR_SERVICE);
+		if (manager != null) manager.unregisterListener(InNaviPressureListener);
+		InNaviPressureListener = null;
+		InNaviPressure = 0.0f;
+	}
 		</insert>
 	</gameActivityClassAdditions>
 </root>
