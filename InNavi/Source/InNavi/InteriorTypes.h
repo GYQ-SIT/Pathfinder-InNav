@@ -30,6 +30,14 @@ enum class EInteriorNavNodeType : uint8
 	Escalator
 };
 
+UENUM(BlueprintType)
+enum class ERoomTransitPolicy : uint8
+{
+	Automatic,
+	Allow,
+	EndpointOnly
+};
+
 // Used by ANavPlayerController::OnActionFailed. Warning: the action was rejected before anything
 // changed (validation failed, a precondition wasn't met, the user cancelled a dialog, ...) -
 // nothing was lost. Critical: existing data was already cleared/discarded before the failure was

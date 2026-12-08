@@ -2522,6 +2522,20 @@ bool ANavPlayerController::GenerateFloorForActiveFloor(FString& OutMessage)
 	return true;
 }
 
+bool ANavPlayerController::SetSelectedRoomTransitPolicy(ERoomTransitPolicy Policy)
+{
+	if (bInteriorInspectionEnabled || !InteriorGen || SelectedRoomId.IsEmpty()) return false;
+	const auto Before = InteriorGen->GetRoomTransitPolicy(SelectedRoomId);
+	if (!InteriorGen->SetRoomTransitPolicy(SelectedRoomId, Policy)) return false;
+	if (Before != Policy) { bHasUnsavedChanges = true; OnInteriorContentChanged.Broadcast(); }
+	return true;
+}
+
+ERoomTransitPolicy ANavPlayerController::GetSelectedRoomTransitPolicy() const
+{
+	return InteriorGen ? InteriorGen->GetRoomTransitPolicy(SelectedRoomId) : ERoomTransitPolicy::Automatic;
+}
+
 FString ANavPlayerController::GetSelectedRoomType() const
 {
 	return InteriorGen ? InteriorGen->GetRoomType(SelectedRoomId) : FString();
@@ -3604,6 +3618,7 @@ void ANavPlayerController::ClearProjectState()
 	CopiedRoomName.Empty();
 	CopiedRoomTags.Reset();
 	CopiedRoomType.Empty();
+	CopiedRoomTransitPolicy = ERoomTransitPolicy::Automatic;
 	bHasCopiedBuilding = false;
 	CopiedBuildingId.Empty();
 	CopiedBuildingName.Empty();
@@ -5713,6 +5728,7 @@ void ANavPlayerController::CopyInteriorKeyHandler()
 	CopiedRoomName = Room->RoomName;
 	CopiedRoomTags = Room->RoomTags;
 	CopiedRoomType = Room->RoomType;
+	CopiedRoomTransitPolicy = Room->TransitPolicy;
 	bCopiedRoomIsPublic = Room->bIsPublic;
 	bCopiedRoomRequiresKey = Room->bRequiresKey;
 	bHasCopiedRoom = true;
@@ -5881,7 +5897,8 @@ void ANavPlayerController::PasteInteriorKeyHandler()
 		CreateError,
 		CopiedRoomTags,
 		CopiedRoomType,
-		CopiedRoomOpenings
+		CopiedRoomOpenings,
+		CopiedRoomTransitPolicy
 	) : InteriorGen->CreateWallFromPoints(NewFootprint, FString(), CreateError, CopiedRoomOpenings, CopiedRoomName);
 
 	if (NewRoom)

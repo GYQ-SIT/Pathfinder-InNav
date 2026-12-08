@@ -106,8 +106,9 @@ and still opens and routes) until the database is opened again and the project i
 | `name` | string | Shown to people |
 | `tags` | array of string | What the search also finds (blank ones and repeats are dropped, ignoring case) |
 | `roomType` | string | One of the types of the editor (`RoomTypes.h`); the room's category on the phone |
-| `access` | `"public"` or `"private"` | Whether the route may pass through |
+| `access` | `"public"` or `"private"` | Whether routes may enter, including as a destination |
 | `requireKey` | boolean | Whether a key is needed |
+| `allowTransit` | optional boolean | Through travel permission, independent of access. `true` allows intermediate travel; `false` permits only the start/destination room. When omitted, Corridor, Lift lobby and Study area allow transit; other closed room types are endpoint-only. Private/key-only rooms remain blocked. |
 | `closed` | boolean | False for a wall that does not close into a room |
 | `footprint` | array of `[x, y]` | **Required.** The room's outline, in footprint units, in the same space as the building's |
 | `openings` | array | The doors and windows of the room's walls (below) |

@@ -439,6 +439,7 @@ labels over dark fields, and every kind ends with a red **Delete ...** button (t
   words of the name in lower case, then the type ("Male Toilet L2" + Toilet gives `male, toilet, l2`; the type Other adds nothing; words of digits only are left out, and a name that carries a database id, such as `SQL-1161271361-01-02`, gives
   nothing, so only the type is used). Later saves
   never fill them again, so tags you cleared stay cleared, and tags you typed are never touched.
+  **THROUGH TRAVEL** separately controls whether navigation may use this room as a passageway. **By room type** allows corridors, lift lobbies and study areas; other rooms can be a start or destination. Choose **Allow through travel** or **Start or destination only** to override that default, then **Save changes**. This setting is saved, supports Undo/Redo, and follows copied rooms. Private/key-only access still prevents entry. Both editor and phone routing enforce the same rule; a disconnected route is reported instead of cutting through an endpoint-only room.
 - **Door**: which room it belongs to (read-only), and **CONNECTS TO**, a dropdown to pick what it
   connects to on the other side (another room, by name, or "corridor").
 - **Connector**: its type (read-only), and **FLOORS IT REACHES**, a checklist of floors -

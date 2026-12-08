@@ -171,6 +171,7 @@
         "navigationId": { "description": "Stable mobile place identity for newly authored rooms.", "type": "string", "pattern": "^[0-9A-Fa-f]{32}$" },
         "access": { "type": "string", "enum": ["public", "private"] },
         "requireKey": { "type": "boolean" },
+        "allowTransit": { "description": "Allow intermediate through travel independently of access. If omitted, corridors, lift lobbies and study areas allow transit; other enclosed rooms are start/destination only.", "type": "boolean" },
         "closed": { "description": "False for a wall that does not close into a room.", "type": "boolean" },
         "footprint": { "type": "array", "minItems": 2, "items": { "$ref": "#/definitions/point" } },
         "openings": { "type": "array", "items": { "$ref": "#/definitions/opening" } }

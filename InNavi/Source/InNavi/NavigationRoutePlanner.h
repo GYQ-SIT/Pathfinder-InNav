@@ -8,6 +8,17 @@ class APolyBuilding;
 class ABuildingGenerator;
 namespace LayoutValidation { struct FReport; }
 
+enum class ENavigationRouteBackend : uint8 { Dijkstra, NavMesh };
+
+struct FNavigationRouteMetrics
+{
+	ENavigationRouteBackend Backend = ENavigationRouteBackend::NavMesh;
+	double PreparationMs = 0, SearchMs = 0;
+	int64 GraphBytes = 0, MeshBytes = 0;
+	int32 Vertices = 0, Edges = 0, Polygons = 0, SearchSteps = 0;
+	bool bCacheHit = false;
+};
+
 // Positions are in the interior's unscaled footprint coordinates, not screen coordinates.
 struct FNavigationRoutePoint
 {
@@ -28,6 +39,7 @@ struct FNavigationRouteResult
 {
 	TArray<FNavigationRoutePoint> Points;
 	FString Error;
+	FNavigationRouteMetrics Metrics;
 };
 
 // A place the route has to pass on the way from the Start to the Destination, in any building or outside. Its Point carries the
@@ -119,9 +131,8 @@ private:
 	TUniquePtr<FImpl> Impl;
 };
 
-// Builds the part of the route graph that does not depend on where a route starts and ends (the places of the buildings and which of them see each
-// other) before anyone asks for a route, so that the first route does not have to: in a big building it is nearly all the work of a route (the whole
-// campus of the real project has 8000 places and takes about 5 s on a PC, more on a phone). The buildings are read now, on the calling thread and
+// Prepares the selected backend's meshes and connector paths (or legacy visibility graph) before anyone asks for a route.
+// This is independent of the route's start and destination and can be kept between queries. The buildings are read now, on the calling thread and
 // quickly; the joining runs on a worker thread and keeps its result in the graph cache, which every later route (FNavigationRouteJob, FindCampusRoute)
 // finds ready. A route that is asked for while this is working waits for it to finish instead of joining the same graph a second time.
 //
@@ -150,7 +161,11 @@ private:
 class INNAVI_API FNavigationRoutePlanner
 {
 public:
-	// Uses the same visibility graph as routing, without switching buildings or changing layout data. All at once; see FNavigationLayoutCheck.
+	// Default: polygon NavMesh + Detour A*. 0/Dijkstra remains available for comparisons.
+	// Also selectable with the console variable innavi.NavigationBackend (0 or 1).
+	static ENavigationRouteBackend GetBackend();
+	static void SetBackend(ENavigationRouteBackend Backend);
+	// Uses the selected routing backend, without switching buildings or changing layout data. All at once; see FNavigationLayoutCheck.
 	static void ValidateLayoutConnectivity(const ABuildingGenerator& Generator, const AInteriorGenerator& Interior,
 		const FString& ScopeBuildingId, LayoutValidation::FReport& Report);
 	static bool FindCampusRoute(const ABuildingGenerator& Generator, const AInteriorGenerator& Interior,
@@ -167,8 +182,8 @@ public:
 		float Scale, int32 StartFloor, FVector2D Start, int32 DestinationFloor,
 		FVector2D Destination, FNavigationRouteResult& OutResult);
 
-	// The part of the route graph that does not depend on where a route starts and ends (the places of the buildings and which of them can
-	// see each other) is nearly all the work of a route in a big building, so it is kept between routes, keyed by everything it is made from
+	// Routing data independent of the start and destination is kept between queries: meshes and connector paths for NavMesh,
+	// or the legacy visibility graph. It is keyed by the backend and everything it is made from
 	// (the geometry, doors, connectors and entrances read for the route, and the scale), and made again when any of that changes. These say
 	// how often it was found and how often it had to be built; Clear forgets it (and the counts).
 	static int32 GetGraphCacheHits();

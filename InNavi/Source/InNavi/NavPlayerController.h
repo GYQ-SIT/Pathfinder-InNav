@@ -823,6 +823,8 @@ public:
 	// The selected room's type (see RoomTypes.h). Setting marks the project changed when the type actually differs.
 	bool SetSelectedRoomType(const FString& NewType);
 	FString GetSelectedRoomType() const;
+	bool SetSelectedRoomTransitPolicy(ERoomTransitPolicy Policy);
+	ERoomTransitPolicy GetSelectedRoomTransitPolicy() const;
 
 	// Fills the active floor with rooms along its outer wall and a core beside each door (see AInteriorGenerator::GenerateFloor), as one undo
 	// step. A fresh random seed each time, so doing it again after an undo gives a different layout. False, with OutMessage saying why.
@@ -1735,6 +1737,7 @@ private:
 	bool bHasCopiedRoom = false;
 	bool bCopiedRoomIsPublic = true;
 	FString CopiedRoomType;
+	ERoomTransitPolicy CopiedRoomTransitPolicy = ERoomTransitPolicy::Automatic;
 	bool bCopiedRoomRequiresKey = false;
 	// Whole-building copy/paste
 	bool bHasCopiedBuilding = false;

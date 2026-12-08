@@ -45,6 +45,13 @@ class ProjectSchema(unittest.TestCase):
     def test_an_empty_project_is_valid(self):
         self.assertEqual(errors_of(PROJECT_SCHEMA, {"buildings": []}), [])
 
+    def test_room_transit_override_is_optional_and_boolean(self):
+        for allowed in (True, False):
+            data = copy.deepcopy(self.project)
+            data["buildings"][0]["interior"]["floors"][0]["rooms"][0]["allowTransit"] = allowed
+            self.assertEqual(errors_of(PROJECT_SCHEMA, data), [])
+        self.expect(lambda d: d["buildings"][0]["interior"]["floors"][0]["rooms"][0].update(allowTransit="true"), ".allowTransit", "expected boolean")
+
     def test_a_file_without_buildings(self):
         self.expect(lambda d: d.pop("buildings"), "'buildings' is missing")
 

@@ -161,9 +161,13 @@ epic with an owner, and the epics of the four technical deliverables are named i
 
 ## Performance budget
 
+Navigation now defaults to polygon NavMesh routing through Detour, with the legacy visibility graph available using `innavi.NavigationBackend 0` (`1` selects NavMesh). Both the editor and phone adapter use the same backend. The [2026-12-09 comparison](docs/performance.md#navmesh-migration-comparison-2026-12-09) records cold/warm timing, routing data size and reachability for both.
+
+Rooms also have a separate **Through travel** setting: by default, Corridor, Lift lobby and Study area permit transit, while other closed rooms remain reachable as starts/destinations without becoming shortcuts. Per-room overrides are saved as optional `allowTransit` booleans. Private/key-only access remains blocked. See the [editor guide](docs/design/interior-editor-guide.md) and [verification](docs/performance.md#room-transit-rule-verification-2026-12-09).
+
 Desktop 60 FPS or more, phone 30 FPS or more; the campus loads in under 3 s, an interior opens in under 0.5 s, a route between buildings
-takes under 1 s (p95). The measured numbers, the machine they were taken on, and the one place that is still slow (the first route in
-the largest, ten-floor building takes about 0.9 s while it builds the graph of the building; the next ones take about 20 ms) are in [`docs/performance.md`](docs/performance.md). The Debug panel (Window > Debug) shows
+takes under 1 s (p95). [`docs/performance.md`](docs/performance.md) records the machines, the new backend comparison and the historical measurements
+(the legacy planner took about 0.9 s to build the ten-floor building's graph, then about 20 ms for later routes). The Debug panel (Window > Debug) shows
 the frame rate while you use the app: the average, the 1 % low and the slowest frame of the last ten seconds.
 
 ## The phone app

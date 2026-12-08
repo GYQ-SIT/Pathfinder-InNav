@@ -5,6 +5,8 @@ prototype: <https://innavappprototype.onrender.com/>. Every screen talks to **on
 `AInteriorGenerator`, `NavigationPanelWidget` or the route planner directly. `FMobileMockSource` answers it with the prototype's fake
 data when `-MobileMock` is specified. `FMobileRealSource` is the default and reads cached project snapshots and the campus planner. Pages use the same interface for either source. See [the real-data guide](../mobile-real-data-guide.md) for data selection, packaging and verification.
 
+The shared planner enforces the saved room-transit rule: public rooms remain valid starts/destinations, but only Corridor, Lift lobby and Study area permit through travel automatically. An optional room `allowTransit` boolean overrides that default. Private/key-only access remains blocked. This applies to every journey leg and to editor routing too.
+
 ## The prototype's screens
 
 Bottom tabs: Explore, Directory, Saved, Profile. A full-screen map (Overview, 2D | 3D, level picker, locate button) with a draggable

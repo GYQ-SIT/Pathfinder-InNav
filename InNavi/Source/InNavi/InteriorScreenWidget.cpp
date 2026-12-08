@@ -8,6 +8,7 @@
 #include "InteriorDoorColors.h"
 #include "InteriorEntrance.h"
 #include "RoomTypes.h"
+#include "RoomTransit.h"
 
 #include "AudioFileRowWidget.h"
 #include "AudioPanelWidget.h"
@@ -1353,6 +1354,14 @@ TSharedRef<SWidget> UInteriorScreenWidget::RebuildWidget()
 		}
 		RoomTypeComboBox->SetSelectedOption(RoomTypes::Default());
 		RoomTagsFields->AddChildToVerticalBox(RoomTypeComboBox);
+		RoomTransitFields = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("RoomTransitFields"));
+		AddFieldLabel(RoomTransitFields, TEXT("Txt_RoomTransitLabel"), TEXT("THROUGH TRAVEL"));
+		RoomTransitComboBox = WidgetTree->ConstructWidget<UComboBoxString>(UComboBoxString::StaticClass(), TEXT("Cmb_RoomTransit"));
+		DarkCombo(RoomTransitComboBox);
+		for (const auto Policy : {ERoomTransitPolicy::Automatic, ERoomTransitPolicy::Allow, ERoomTransitPolicy::EndpointOnly}) RoomTransitComboBox->AddOption(RoomTransit::Label(Policy));
+		RoomTransitComboBox->SetSelectedOption(RoomTransit::Label(ERoomTransitPolicy::Automatic));
+		RoomTransitComboBox->SetToolTipText(FText::FromString(TEXT("By room type: corridors, lift lobbies and study areas allow through travel. Other rooms can be a start or destination. Access restrictions still apply.")));
+		RoomTransitFields->AddChildToVerticalBox(RoomTransitComboBox); RoomTagsFields->AddChildToVerticalBox(RoomTransitFields);
 		AddFieldLabel(RoomTagsFields, TEXT("Txt_RoomTagsLabel"), TEXT("SEARCH TAGS (COMMA SEPARATED)"));
 		RoomTagsTextBox = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), TEXT("Txt_RoomTags"));
 		StyleField(RoomTagsTextBox, false);
@@ -2228,7 +2237,9 @@ void UInteriorScreenWidget::HandleBeforeProjectSave()
 		const bool bTagsChanged = RoomTagsTextBox && NavigationSearch::ParseTags(RoomTagsTextBox->GetText().ToString()) != PC->GetSelectedRoomTags();
 		const bool bTypeChanged = PC->IsSelectedRoomClosedLoop() && RoomTypeComboBox && !RoomTypeComboBox->GetSelectedOption().IsEmpty()
 			&& RoomTypeComboBox->GetSelectedOption() != PC->GetSelectedRoomType();
-		if (bNameChanged || bTagsChanged || bTypeChanged || bRoomSizeDirty)
+		const bool bTransitChanged = PC->IsSelectedRoomClosedLoop() && RoomTransitComboBox && !bMultiMode
+			&& RoomTransit::FromLabel(RoomTransitComboBox->GetSelectedOption()) != PC->GetSelectedRoomTransitPolicy();
+		if (bNameChanged || bTagsChanged || bTypeChanged || bTransitChanged || bRoomSizeDirty)
 		{
 			OnApplyRoomClicked();
 		}
@@ -2851,6 +2862,7 @@ void UInteriorScreenWidget::HandleMultiSelectionChanged(int32 Count)
 	if (DoorFieldsBox) DoorFieldsBox->SetVisibility(ESlateVisibility::Collapsed);
 	if (ConnectorFieldsBox) ConnectorFieldsBox->SetVisibility(ESlateVisibility::Collapsed);
 	// Name, position and size belong to one room: rooms given the same position would lie on top of each other.
+	if (RoomTransitFields) RoomTransitFields->SetVisibility(ESlateVisibility::Collapsed);
 	if (RoomNameRowSizeBox) RoomNameRowSizeBox->SetVisibility(ESlateVisibility::Collapsed);
 	if (PropertiesTitleText) PropertiesTitleText->SetText(FText::FromString(FString::Printf(TEXT("%d rooms selected"), Count)));
 	SetKindTag(TEXT("MULTIPLE"), StartStyle::Rgb(60, 78, 104));
@@ -2901,6 +2913,7 @@ void UInteriorScreenWidget::OnApplyRoomClicked()
 	const FString NewName = RoomNameTextBox ? RoomNameTextBox->GetText().ToString() : FString();
 	const FString NewTags = RoomTagsTextBox ? RoomTagsTextBox->GetText().ToString() : FString();
 	const FString NewType = RoomTypeComboBox ? RoomTypeComboBox->GetSelectedOption() : FString();
+	const auto NewTransit = RoomTransitComboBox ? RoomTransit::FromLabel(RoomTransitComboBox->GetSelectedOption()) : ERoomTransitPolicy::Automatic;
 	if (!ApplyRoomDimensions())
 	{
 		bRoomSizeDirty = false;
@@ -2912,6 +2925,7 @@ void UInteriorScreenWidget::OnApplyRoomClicked()
 		{
 			PC->SetSelectedRoomType(NewType);
 		}
+		if (RoomTransitComboBox && PC->IsSelectedRoomClosedLoop()) PC->SetSelectedRoomTransitPolicy(NewTransit);
 		if (RoomNameTextBox)
 		{
 			PC->SetSelectedRoomName(NewName);
@@ -2940,6 +2954,8 @@ void UInteriorScreenWidget::OnApplyRoomClicked()
 void UInteriorScreenWidget::RefreshRoomTypeDisplay()
 {
 	const ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>();
+	if (RoomTransitFields) RoomTransitFields->SetVisibility(PC && PC->IsSelectedRoomClosedLoop() && !bMultiMode ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (PC && RoomTransitComboBox && !bMultiMode) RoomTransitComboBox->SetSelectedOption(RoomTransit::Label(PC->GetSelectedRoomTransitPolicy()));
 	if (PC && RoomTypeComboBox && PC->IsSelectedRoomClosedLoop())
 	{
 		const FString Type = PC->GetSelectedRoomType();

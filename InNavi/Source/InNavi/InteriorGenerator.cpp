@@ -7,6 +7,7 @@
 #include "FloorLayout.h"
 #include "NavigationSearchUtils.h"
 #include "RoomTypes.h"
+#include "RoomTransit.h"
 #include "InteriorConnectorMarker.h"
 #include "BuildingGenerator.h"
 #include "PolyBuilding.h"
@@ -676,6 +677,7 @@ int32 AInteriorGenerator::LoadInteriorForBuilding(const FString& BuildingId)
 					Room->FloorLevel = Level;
 					Room->bIsPublic = bIsPublic;
 					Room->bRequiresKey = bRequiresKey;
+					Room->TransitPolicy = RoomTransit::Read(RoomObject);
 					Room->BuildWalls(Footprint, Scale, BuildingOffset, FloorBaseZ, WallHeight, WallThickness, Openings, bClosedLoop);
 
 					RoomsByFloor.FindOrAdd(Level).Rooms.Add(Room);
@@ -1174,7 +1176,7 @@ static void RebindCopiedOpenings(TArray<FInteriorOpening>& Openings, const FStri
 
 AInteriorRoom* AInteriorGenerator::CreateRoomFromFootprintWithTags(const TArray<FVector2D>& Footprint, const FString& RoomId,
 	const FString& RoomName, bool bIsPublic, bool bRequiresKey, bool bAllowOverlap, FString& OutError, const TArray<FString>& InTags,
-	const FString& InRoomType, TArray<FInteriorOpening> CopiedOpenings)
+	const FString& InRoomType, TArray<FInteriorOpening> CopiedOpenings, ERoomTransitPolicy TransitPolicy)
 {
 	OutError.Empty();
 
@@ -1272,6 +1274,7 @@ AInteriorRoom* AInteriorGenerator::CreateRoomFromFootprintWithTags(const TArray<
 		Room->RoomName = MakeUniqueRoomName(RoomName.IsEmpty() ? ResolvedId : RoomName);
 		Room->RoomTags = NavigationSearch::NormalizeTags(InTags);
 		Room->RoomType = RoomTypes::Normalize(InRoomType);
+		Room->TransitPolicy = TransitPolicy;
 		Room->FloorLevel = ActiveFloor;
 		Room->bIsPublic = bIsPublic;
 		Room->bRequiresKey = bRequiresKey;
@@ -2345,7 +2348,7 @@ AInteriorRoom* AInteriorGenerator::DuplicateRoomToFloor(const FString& RoomId, i
 	SetActiveFloor(TargetLevel);
 	AInteriorRoom* Copy = Source->IsClosedLoop()
 		? CreateRoomFromFootprintWithTags(Source->GetFootprint(), FString(), Source->RoomName, Source->bIsPublic, Source->bRequiresKey, /*bAllowOverlap=*/false,
-			OutError, Source->RoomTags, Source->RoomType, Source->GetOpenings())
+			OutError, Source->RoomTags, Source->RoomType, Source->GetOpenings(), Source->TransitPolicy)
 		: CreateWallFromPoints(Source->GetFootprint(), FString(), OutError, Source->GetOpenings(), Source->RoomName);
 	SetActiveFloor(PreviousFloor);
 	return Copy;
@@ -3498,6 +3501,20 @@ bool AInteriorGenerator::SetRoomType(const FString& RoomId, const FString& NewTy
 	return true;
 }
 
+bool AInteriorGenerator::SetRoomTransitPolicy(const FString& RoomId, ERoomTransitPolicy Policy)
+{
+	AInteriorRoom* Room = GetRoomById(RoomId);
+	if (!Room || !Room->IsClosedLoop() || static_cast<uint8>(Policy) > static_cast<uint8>(ERoomTransitPolicy::EndpointOnly)) return false;
+	if (Room->TransitPolicy != Policy) { Room->TransitPolicy = Policy; RecordHistorySnapshot(); }
+	return true;
+}
+
+ERoomTransitPolicy AInteriorGenerator::GetRoomTransitPolicy(const FString& RoomId) const
+{
+	const AInteriorRoom* Room = GetRoomById(RoomId);
+	return Room ? Room->TransitPolicy : ERoomTransitPolicy::Automatic;
+}
+
 FString AInteriorGenerator::GetRoomType(const FString& RoomId) const
 {
 	const AInteriorRoom* Room = GetRoomById(RoomId);
@@ -3580,6 +3597,8 @@ TSharedRef<FJsonObject> AInteriorGenerator::SerializeCurrentInterior() const
 				}
 				RoomObject->SetStringField(TEXT("access"), Room->bIsPublic ? TEXT("public") : TEXT("private"));
 				RoomObject->SetBoolField(TEXT("requireKey"), Room->bRequiresKey);
+				if (Room->TransitPolicy != ERoomTransitPolicy::Automatic)
+					RoomObject->SetBoolField(TEXT("allowTransit"), Room->TransitPolicy == ERoomTransitPolicy::Allow);
 				RoomObject->SetBoolField(TEXT("closed"), Room->IsClosedLoop());
 
 				TArray<TSharedPtr<FJsonValue>> FootprintArray;

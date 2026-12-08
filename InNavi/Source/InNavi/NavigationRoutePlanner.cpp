@@ -19,9 +19,17 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Misc/FileHelper.h"
+#include "NavigationNavMesh.h"
+#include "HAL/IConsoleManager.h"
+#include "Algo/Reverse.h"
+#include "Misc/Crc.h"
+#include "RoomTransit.h"
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarInNaviNavigationBackend(TEXT("innavi.NavigationBackend"), 1,
+		TEXT("Routing backend: 0 = visibility graph/Dijkstra, 1 = polygon NavMesh/Detour."));
+	using FRouteMeshes = TMap<FString, TMap<int32, TSharedPtr<FNavigationNavMesh>>>;
 	constexpr double GeometryEpsilon = 0.0001;
 	// Extra free space between the physical wall surface and the centre of the route. Unreal world
 	// units are centimetres; the wall's own half thickness is added separately per floor.
@@ -48,6 +56,7 @@ namespace
 		FVector2D Position = FVector2D::ZeroVector;
 	};
 
+	struct FEndpointRoom { FString Id; TArray<FVector2D> Polygon; FBox2D Bounds{ForceInit}; };
 	struct FFloorGeometry
 	{
 		TArray<FSegment> Walls;
@@ -57,6 +66,7 @@ namespace
 		TArray<FVector2D> TurnPoints;
 		TArray<FExteriorExit> ExteriorExits;
 		TArray<TArray<FVector2D>> RestrictedRooms;
+		TArray<FEndpointRoom> EndpointOnlyRooms;
 		double WallClearance = 0.0;
 		double PreferredWallClearance = 0.0;
 	};
@@ -84,6 +94,7 @@ namespace
 		TArray<FInteriorOpening> Openings;
 		bool bClosed = true;
 		bool bRestricted = false;
+		bool bAllowTransit = false;
 		const TArray<FVector2D>& GetFootprint() const { return Footprint; }
 		const TArray<FInteriorOpening>& GetOpenings() const { return Openings; }
 		bool IsClosedLoop() const { return bClosed; }
@@ -102,7 +113,14 @@ namespace
 	{
 		int32 To = INDEX_NONE;
 		float Cost = 0.f;
+		// Intermediate Detour points in campus footprint coordinates, ordered towards To.
+		TArray<FVector2D> Path;
 	};
+
+	FRouteGraphEdge ReverseEdge(const FRouteGraphEdge& Edge, int32 To)
+	{
+		FRouteGraphEdge Result = Edge; Result.To = To; Algo::Reverse(Result.Path); return Result;
+	}
 
 	double Cross(const FVector2D& A, const FVector2D& B, const FVector2D& C)
 	{
@@ -486,6 +504,8 @@ namespace
 			{
 				Geometry.RestrictedRooms.Add(Footprint);
 			}
+			else if (Room->IsClosedLoop() && !Room->bAllowTransit && Footprint.Num() >= 3)
+				Geometry.EndpointOnlyRooms.Add({ Room->RoomId, Footprint, FBox2D(Footprint) });
 			const int32 NumEdges = Room->IsClosedLoop() ? Footprint.Num() : Footprint.Num() - 1;
 			for (int32 EdgeIndex = 0; EdgeIndex < NumEdges; ++EdgeIndex)
 			{
@@ -616,17 +636,50 @@ namespace
 		TArray<FRouteRoom> Values;
 		for (const AInteriorRoom* Room : Interior.GetRoomsOnFloor(Floor))
 		{
-			if (IsValid(Room)) Values.Add({ Room->RoomId, Room->GetFootprint(), Room->GetOpenings(), Room->IsClosedLoop(), !Room->bIsPublic || Room->bRequiresKey });
+			if (IsValid(Room)) Values.Add({ Room->RoomId, Room->GetFootprint(), Room->GetOpenings(), Room->IsClosedLoop(), !Room->bIsPublic || Room->bRequiresKey, RoomTransit::Allows(Room->TransitPolicy, Room->RoomType) });
 		}
 		TArray<const FRouteRoom*> Rooms;
 		for (const FRouteRoom& Room : Values) Rooms.Add(&Room);
 		return MakeFloorGeometryFromRooms(Rooms, Interior.GetWallThicknessForFloor(Floor), Scale, Floor, Boundary);
 	}
 
+	// A room's interior is not a corridor merely because the two visible points see each other.
+	// Split at every boundary crossing, including concave boundaries, rather than sampling a line.
+	bool CanTraverseRooms(FVector2D A, FVector2D B, const FFloorGeometry& Geometry, const TSet<FString>& AllowedRooms)
+	{
+		FBox2D SegmentBounds(ForceInit); SegmentBounds += A; SegmentBounds += B;
+		for (const auto& Room : Geometry.EndpointOnlyRooms)
+		{
+			if (!Room.Bounds.Intersect(SegmentBounds) || AllowedRooms.Contains(Room.Id)) continue;
+			TArray<double> Cuts { 0, 1 }; const FVector2D Dir = B - A;
+			for (int32 I = 0; I < Room.Polygon.Num(); ++I)
+			{
+				const auto P = Room.Polygon[I], Q = Room.Polygon[(I + 1) % Room.Polygon.Num()];
+				const double Denom = FVector2D::CrossProduct(Dir, Q - P);
+				if (FMath::Abs(Denom) <= 1e-12) continue;
+				const double T = FVector2D::CrossProduct(P - A, Q - P) / Denom;
+				const double U = FVector2D::CrossProduct(P - A, Dir) / Denom;
+				if (T > 0 && T < 1 && U >= 0 && U <= 1) Cuts.Add(T);
+			}
+			Cuts.Sort();
+			for (int32 I = 1; I < Cuts.Num(); ++I)
+			{
+				if ((Cuts[I] - Cuts[I - 1]) * Dir.Size() <= GeometryEpsilon) continue;
+				const FVector2D P = A + Dir * ((Cuts[I - 1] + Cuts[I]) * 0.5);
+				bool bBoundary = false;
+				for (int32 E = 0; E < Room.Polygon.Num(); ++E)
+					bBoundary |= PointToSegmentDistance(P, Room.Polygon[E], Room.Polygon[(E + 1) % Room.Polygon.Num()]) <= GeometryEpsilon;
+				if (!bBoundary && InsideOrOnBoundary(P, Room.Polygon)) return false;
+			}
+		}
+		return true;
+	}
+
 	bool CanTravel(const FVector2D& A, const FVector2D& B,
 		const TArray<FVector2D>& BuildingBoundary, const FFloorGeometry& Geometry,
-		const TArray<int32>& AllowedBoundaryEdges)
+		const TArray<int32>& AllowedBoundaryEdges, const TSet<FString>& AllowedRooms = {})
 	{
+		if (!CanTraverseRooms(A, B, Geometry, AllowedRooms)) return false;
 		for (double T : { 0.25, 0.5, 0.75 })
 		{
 			if (!InsideOrOnBoundary(FMath::Lerp(A, B, T), BuildingBoundary))
@@ -903,7 +956,7 @@ namespace
 			{
 				if (Level == 1 && Live.IsFloorOpen(1)) bOpenGroundFloor = true;
 				for (const auto* Room : Live.GetRoomsOnFloor(Level)) if (IsValid(Room))
-					Model.Rooms.FindOrAdd(Level).Add({ Room->RoomId, Room->GetFootprint(), Room->GetOpenings(), Room->IsClosedLoop(), !Room->bIsPublic || Room->bRequiresKey });
+					Model.Rooms.FindOrAdd(Level).Add({ Room->RoomId, Room->GetFootprint(), Room->GetOpenings(), Room->IsClosedLoop(), !Room->bIsPublic || Room->bRequiresKey, RoomTransit::Allows(Room->TransitPolicy, Room->RoomType) });
 				Model.Floors.Add(Level, MakeFloorGeometry(Live, Scale, Level, Building.GetFootprint()));
 				continue;
 			}
@@ -932,6 +985,8 @@ namespace
 					Room->TryGetStringField(TEXT("access"), Access);
 					Room->TryGetBoolField(TEXT("requireKey"), bRequiresKey);
 					Data.bRestricted = Access == TEXT("private") || bRequiresKey;
+					FString RoomType; Room->TryGetStringField(TEXT("roomType"), RoomType);
+					Data.bAllowTransit = RoomTransit::Allows(RoomTransit::Read(Room), RoomType);
 					const TArray<TSharedPtr<FJsonValue>>* Points = nullptr;
 					if (Room->TryGetArrayField(TEXT("footprint"), Points)) for (const auto& P : *Points) Data.Footprint.Add(ReadRouteXY(P));
 					const TArray<TSharedPtr<FJsonValue>>* Openings = nullptr;
@@ -1007,6 +1062,9 @@ namespace
 		// the buildings, or INDEX_NONE for a point that cannot be used.
 		TArray<int32> SeedVertices;
 		int32 StaticCount = 0;
+		// Query-only room attachments, never kept in the static graph cache.
+		TMap<int32, FString> QueryRooms;
+		TSet<int32> InteriorQueryVertices;
 	};
 
 	// The part of a campus graph that does not depend on the seeds: the vertices of the buildings and which of them can see each other.
@@ -1016,6 +1074,7 @@ namespace
 	{
 		TArray<FVertex> Vertices;
 		TArray<TArray<FRouteGraphEdge>> Edges;
+		FRouteMeshes Meshes;
 	};
 
 	struct FGraphCache
@@ -1037,8 +1096,8 @@ namespace
 
 	// ---- The graph in files ----
 	// Bump when the vertices or the edges are made differently (so that files of the old way are not found). 2: one outdoor point at each convex corner of a
-	// building instead of sixteen around every corner.
-	constexpr uint32 GraphFileVersion = 2;
+	// building instead of sixteen around every corner. 3: backend-specific meshes, intermediate paths and checksum. 4: room-transit exclusions.
+	constexpr uint32 GraphFileVersion = 4;
 	constexpr uint32 GraphFileMagic = 0x464B4749u;
 
 	struct FGraphFiles
@@ -1106,8 +1165,23 @@ namespace
 			{
 				int32 Edges = List.Num();
 				Writer << Edges;
-				for (const FRouteGraphEdge& Edge : List) { int32 To = Edge.To; float Cost = Edge.Cost; Writer << To << Cost; }
+				for (const FRouteGraphEdge& Edge : List)
+				{
+					int32 To = Edge.To; float Cost = Edge.Cost; auto PathCopy = Edge.Path;
+					Writer << To << Cost << PathCopy;
+				}
 			}
+			int32 Buildings = Graph->Meshes.Num(); Writer << Buildings;
+			for (const auto& Building : Graph->Meshes)
+			{
+				FString Id = Building.Key; int32 Floors = Building.Value.Num(); Writer << Id << Floors;
+				for (const auto& Floor : Building.Value)
+				{
+					int32 Level = Floor.Key; TArray<uint8> Data = Floor.Value ? Floor.Value->GetData() : TArray<uint8>();
+					Writer << Level << Data;
+				}
+			}
+			uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num()); Writer << Checksum;
 			// Written under another name and then renamed, so a file that is read is never one that is half written.
 			const FString Temporary = Path + TEXT(".part");
 			if (FFileHelper::SaveArrayToFile(Bytes, *Temporary))
@@ -1133,6 +1207,10 @@ namespace
 			TArray<uint8> Bytes;
 			const FString Path = Directory / GraphFileName(Key);
 			if (!IFileManager::Get().FileExists(*Path) || !FFileHelper::LoadFileToArray(Bytes, *Path)) continue;
+			if (Bytes.Num() < 28) continue;
+			uint32 Checksum = 0; FMemory::Memcpy(&Checksum, Bytes.GetData() + Bytes.Num() - 4, 4);
+			if (Checksum != FCrc::MemCrc32(Bytes.GetData(), Bytes.Num() - 4)) continue;
+			Bytes.SetNum(Bytes.Num() - 4);
 			FMemoryReader Reader(Bytes);
 			uint32 Magic = 0, Version = 0;
 			uint64 FileKey = 0;
@@ -1154,7 +1232,27 @@ namespace
 				for (int32 E = 0; E < Edges; ++E)
 				{
 					Reader << Graph->Edges[I][E].To << Graph->Edges[I][E].Cost;
+					int32 Points = 0; Reader << Points;
+					if (Points < 0 || static_cast<int64>(Points) * static_cast<int64>(sizeof(FVector2D)) > Reader.TotalSize() - Reader.Tell()) { bGood = false; break; }
+					Graph->Edges[I][E].Path.SetNum(Points);
+					for (auto& Point : Graph->Edges[I][E].Path) Reader << Point;
 					if (Graph->Edges[I][E].To < 0 || Graph->Edges[I][E].To >= Count) { bGood = false; break; }
+				}
+			}
+			int32 Buildings = 0; Reader << Buildings;
+			if (Buildings < 0 || Buildings > 10000) bGood = false;
+			for (int32 B = 0; B < Buildings && bGood; ++B)
+			{
+				FString Id; int32 Floors = 0; Reader << Id << Floors;
+				if (Floors < 0 || Floors > 10000) { bGood = false; break; }
+				for (int32 F = 0; F < Floors; ++F)
+				{
+					int32 Level = 0, Size = 0; Reader << Level << Size;
+					if (Size < 0 || Size > Reader.TotalSize() - Reader.Tell()) { bGood = false; break; }
+					TArray<uint8> Data; Data.SetNum(Size); Reader.Serialize(Data.GetData(), Size);
+					auto Mesh = FNavigationNavMesh::Load(MoveTemp(Data));
+					if (!Mesh) { bGood = false; break; }
+					Graph->Meshes.FindOrAdd(Id).Add(Level, MoveTemp(Mesh));
 				}
 			}
 			if (bGood && !Reader.IsError() && Reader.AtEnd()) return Graph;
@@ -1176,9 +1274,11 @@ namespace
 	};
 
 	// Everything the static graph is made from: if none of it changed, the graph is the same.
-	uint64 HashGraphInputs(const TArray<FRouteBuilding>& Models, float Scale, bool bNeedsOutdoor)
+	uint64 HashGraphInputs(const TArray<FRouteBuilding>& Models, float Scale, bool bNeedsOutdoor,
+		ENavigationRouteBackend Backend = FNavigationRoutePlanner::GetBackend())
 	{
 		FInputHasher Hash;
+		Hash.Pod(Backend);
 		Hash.Pod(Scale); Hash.Pod(bNeedsOutdoor); Hash.Pod(Models.Num());
 		for (const FRouteBuilding& Model : Models)
 		{
@@ -1197,6 +1297,8 @@ namespace
 				for (const FSegment& Wall : Floor.Walls) { Hash.Pod(Wall.A.X); Hash.Pod(Wall.A.Y); Hash.Pod(Wall.B.X); Hash.Pod(Wall.B.Y); }
 				Hash.Pod(Floor.RestrictedRooms.Num());
 				for (const auto& Room : Floor.RestrictedRooms) Hash.Points(Room);
+				Hash.Pod(Floor.EndpointOnlyRooms.Num());
+				for (const auto& Room : Floor.EndpointOnlyRooms) { Hash.Text(Room.Id); Hash.Points(Room.Polygon); }
 				Hash.Points(Floor.DoorPoints); Hash.Points(Floor.RoomDoors); Hash.Points(Floor.TurnPoints);
 				Hash.Pod(Floor.ExteriorExits.Num());
 				for (const FExteriorExit& Exit : Floor.ExteriorExits) { Hash.Text(Exit.Id); Hash.Pod(Exit.Position.X); Hash.Pod(Exit.Position.Y); }
@@ -1223,7 +1325,8 @@ namespace
 	class FCampusGraphBuilder
 	{
 	public:
-		FCampusGraphBuilder(const TArray<FRouteBuilding>& InModels, float InScale) : Models(InModels), Scale(InScale)
+		FCampusGraphBuilder(const TArray<FRouteBuilding>& InModels, float InScale,
+			ENavigationRouteBackend InBackend = FNavigationRoutePlanner::GetBackend()) : Models(InModels), Scale(InScale), Backend(InBackend)
 		{
 			for (const auto& M : Models) ModelsById.FindOrAdd(M.Building->BuildingId, &M);
 		}
@@ -1246,6 +1349,27 @@ namespace
 		double StaticJoinSeconds = 0.0;
 		double SeedJoinSeconds = 0.0;
 		bool bCacheHit = false;
+		FString MeshError;
+		void Describe(FNavigationRouteMetrics& Metrics) const
+		{
+			Metrics.Backend = Backend; Metrics.bCacheHit = bCacheHit;
+			Metrics.Vertices = Out.Vertices.Num(); Metrics.Edges = 0;
+			Metrics.GraphBytes = Out.Vertices.GetAllocatedSize() + Out.Edges.GetAllocatedSize();
+			for (const auto& List : Out.Edges)
+			{
+				Metrics.Edges += List.Num(); Metrics.GraphBytes += List.GetAllocatedSize();
+				for (const auto& Edge : List) Metrics.GraphBytes += Edge.Path.GetAllocatedSize();
+			}
+			Metrics.Polygons = 0; Metrics.MeshBytes = 0;
+			for (const auto& Building : Meshes) for (const auto& Floor : Building.Value) if (Floor.Value)
+			{
+				Metrics.Polygons += Floor.Value->GetPolygonCount(); Metrics.MeshBytes += Floor.Value->GetData().Num();
+			}
+			for (const auto& Leg : RoomLegs) if (Leg.Value.Mesh)
+			{
+				Metrics.Polygons += Leg.Value.Mesh->GetPolygonCount(); Metrics.MeshBytes += Leg.Value.Mesh->GetData().Num();
+			}
+		}
 
 	private:
 		void EdgesOf(int32 I, TArray<int32>& Scratch, TArray<FRouteGraphEdge>& Edges) const;
@@ -1261,6 +1385,7 @@ namespace
 			TSharedRef<FStaticGraph> Kept = MakeShared<FStaticGraph>();
 			Kept->Vertices.Append(Out.Vertices.GetData(), StaticCount);
 			Kept->Edges.Append(Out.Edges.GetData(), StaticCount);
+			Kept->Meshes = Meshes;
 			FGraphCache& Cache = GraphCache();
 			FScopeLock Guard(&Cache.Lock);
 			Cache.Entries.RemoveAll([this](const TPair<uint64, TSharedRef<const FStaticGraph>>& Entry) { return Entry.Key == Key; });
@@ -1272,6 +1397,20 @@ namespace
 
 		const TArray<FRouteBuilding>& Models;
 		const float Scale;
+		const ENavigationRouteBackend Backend;
+		FRouteMeshes Meshes;
+		struct FRoomLeg
+		{
+			FString BuildingId;
+			int32 Floor = 1;
+			FEndpointRoom Room;
+			TSharedPtr<FNavigationNavMesh> Mesh;
+		};
+		TMap<FString, FRoomLeg> RoomLegs;
+		TArray<FString> PendingRoomLegs;
+		int32 NextRoomLeg = 0;
+		TArray<TPair<FString, int32>> PendingMeshes;
+		int32 NextMesh = 0;
 		TMap<FString, const FRouteBuilding*> ModelsById;
 		TMap<FString, TArray<int32>> ByBuilding, ByLink;
 		TArray<int32> Outdoor, Candidates;
@@ -1336,11 +1475,12 @@ namespace
 			for (const auto& Pair : M.Floors)
 			{
 				for (const auto& Door : Pair.Value.DoorSegments) Out.Doorways.Add({ M.Building->BuildingId, Pair.Key, Door });
-				for (const auto& Door : Pair.Value.DoorPoints)
+				if (Backend == ENavigationRouteBackend::NavMesh) PendingMeshes.Add({ M.Building->BuildingId, Pair.Key });
+				else for (const auto& Door : Pair.Value.DoorPoints)
 				{
 					Add(M, Door, Pair.Key, {}, EInteriorNavNodeType::PathNode, {}, Pair.Value.RoomDoors.Contains(Door));
 				}
-				for (const auto& Turn : Pair.Value.TurnPoints) Add(M, Turn, Pair.Key);
+				if (Backend == ENavigationRouteBackend::Dijkstra) for (const auto& Turn : Pair.Value.TurnPoints) Add(M, Turn, Pair.Key);
 				for (const auto& Exit : Pair.Value.ExteriorExits)
 				{
 					const FString Id = TEXT("OutsideExit:") + M.Building->BuildingId + TEXT(":") + Exit.Id;
@@ -1361,7 +1501,7 @@ namespace
 			// A shortest way round a building bends only at its convex corners, so one point just outside each of them (40 cm out, along the way the corner
 			// points) is enough. There used to be sixteen round every corner: more than two thirds of the vertices of a campus, which are joined in pairs,
 			// so the time to make the graph grew with the square of them.
-			if (bNeedsOutdoor)
+			if (bNeedsOutdoor && Backend == ENavigationRouteBackend::Dijkstra)
 			{
 				const TArray<FVector2D>& Footprint = M.Building->GetFootprint();
 				const int32 Corners = Footprint.Num();
@@ -1391,8 +1531,54 @@ namespace
 		// The seeds come after the vertices of the buildings, so that those can be kept for the next route (FStaticGraph).
 		StaticCount = Vertices.Num();
 		Out.StaticCount = StaticCount;
-		Key = HashGraphInputs(Models, Scale, bNeedsOutdoor);
+		Key = HashGraphInputs(Models, Scale, bNeedsOutdoor, Backend);
+		if (bNeedsOutdoor && Backend == ENavigationRouteBackend::NavMesh) PendingMeshes.Add({ FString(), 0 });
 		for (auto Seed : Seeds) Out.SeedVertices.Add(Validate(Seed) ? Vertices.Add({ Seed, {} }) : INDEX_NONE);
+		for (const int32 Index : Out.SeedVertices)
+		{
+			if (Index == INDEX_NONE) continue;
+			const auto& P = Vertices[Index].Point;
+			const auto* M = ModelFor(P.BuildingId); const auto* Floor = M ? M->Floors.Find(P.Floor) : nullptr;
+			if (!Floor) continue;
+			for (const auto& Room : Floor->EndpointOnlyRooms) if (InsideOrOnBoundary(P.Position, Room.Polygon))
+			{
+				const FString RoomKey = FString::Printf(TEXT("%d:%s:%d:%s"), P.BuildingId.Len(), *P.BuildingId, P.Floor, *Room.Id);
+				RoomLegs.FindOrAdd(RoomKey) = { P.BuildingId, P.Floor, Room, {} };
+				Out.QueryRooms.Add(Index, RoomKey); Out.InteriorQueryVertices.Add(Index);
+				break;
+			}
+		}
+		RoomLegs.GetKeys(PendingRoomLegs); PendingRoomLegs.Sort();
+		for (const FString& RoomKey : PendingRoomLegs)
+		{
+			const auto& Leg = RoomLegs.FindChecked(RoomKey); const auto* M = ModelFor(Leg.BuildingId);
+			const auto& Floor = M->Floors.FindChecked(Leg.Floor);
+			auto Attach = [&](FVector2D Position, bool Interior)
+			{
+				FNavigationRoutePoint P; P.BuildingId = Leg.BuildingId; P.Floor = Leg.Floor; P.Position = Position;
+				P.bIsDoorway = Floor.RoomDoors.Contains(Position); Stamp(P, *M->Building);
+				const int32 Index = Vertices.Add({P, {}}); Out.QueryRooms.Add(Index, RoomKey);
+				if (Interior) Out.InteriorQueryVertices.Add(Index);
+			};
+			if (Backend == ENavigationRouteBackend::NavMesh)
+			{
+				TArray<FVector2D> Added;
+				for (const auto& Door : Floor.DoorPoints)
+				{
+					bool OnRoom = false;
+					for (int32 E = 0; E < Leg.Room.Polygon.Num(); ++E)
+						OnRoom |= PointToSegmentDistance(Door, Leg.Room.Polygon[E], Leg.Room.Polygon[(E + 1) % Leg.Room.Polygon.Num()]) <= GeometryEpsilon;
+					if (OnRoom && !Added.Contains(Door)) { Added.Add(Door); Attach(Door, false); }
+				}
+			}
+			else
+			{
+				// Only the endpoint room gets query-local visibility turns. The kept transit
+				// graph cannot use those interior turns as a bridge through unrelated rooms.
+				for (const auto& Turn : Floor.TurnPoints)
+					if (InsideOrOnBoundary(Turn, Leg.Room.Polygon) && IsPointClearOfWalls(Turn, M->Building->GetFootprint(), Floor)) Attach(Turn, true);
+			}
+		}
 		TArray<TArray<FRouteGraphEdge>>& Graph = Out.Edges;
 		TSharedPtr<const FStaticGraph> Found;
 		{
@@ -1423,6 +1609,8 @@ namespace
 		{
 			// Already joined: only the seeds are left.
 			Graph = Found->Edges;
+			Meshes = Found->Meshes;
+			NextMesh = PendingMeshes.Num();
 			NextVertex = StaticCount;
 			bStaticStored = true;
 			bCacheHit = true;
@@ -1447,9 +1635,18 @@ namespace
 	{
 		const TArray<FVertex>& Vertices = Out.Vertices;
 		const bool bSeed = I >= StaticCount;
+		const bool bReachabilityProbe = bSeed && Out.SeedVertices.Num() > 2;
 		Scratch.Reset();
 		Edges.Reset();
-		auto Gather = [&](const TArray<int32>& Group) { for (const int32 J : Group) if (bSeed ? J < I : (J > I && J < StaticCount)) Scratch.Add(J); };
+		auto Gather = [&](const TArray<int32>& Group)
+		{
+			for (const int32 J : Group)
+			{
+				const auto* OwnRoom = Out.QueryRooms.Find(I); const auto* OtherRoom = Out.QueryRooms.Find(J);
+				const bool SameRoom = OwnRoom && OtherRoom && *OwnRoom == *OtherRoom;
+				if (bSeed ? (J < I && (!bReachabilityProbe || J < StaticCount || SameRoom)) : (J > I && J < StaticCount)) Scratch.Add(J);
+			}
+		};
 		Gather(ByBuilding.FindChecked(Vertices[I].Point.BuildingId));
 		if (Vertices[I].Point.Floor == 0) Gather(Outdoor);
 		if (Vertices[I].Portal == EPortal::BuildingLink) Gather(ByLink.FindChecked(Vertices[I].Point.ConnectorId));
@@ -1463,20 +1660,31 @@ namespace
 			const FVertex& A = Vertices[I]; const FVertex& B = Vertices[J];
 			const auto* M = ModelFor(A.Point.BuildingId);
 			float Cost = 0;
+			TArray<FVector2D> MeshPath;
 			if (A.Point.Floor == 0 && B.Point.Floor == 0)
 			{
-				bool bClear = true;
-				for (const auto& Other : Models)
+				if (Backend == ENavigationRouteBackend::NavMesh)
 				{
-					const FVector2D PA = FVector2D(A.Point.WorldPosition) / Scale - Other.Building->BuildingOffset;
-					const FVector2D PB = FVector2D(B.Point.WorldPosition) / Scale - Other.Building->BuildingOffset;
+					const auto* Surfaces = Meshes.Find(FString());
+					const auto* Mesh = Surfaces ? Surfaces->Find(0) : nullptr;
+					if (!Mesh || !*Mesh || !(*Mesh)->FindPath(FVector2D(A.Point.WorldPosition) / Scale,
+						FVector2D(B.Point.WorldPosition) / Scale, 100.0 / Scale, MeshPath)) continue;
+					for (auto& P : MeshPath) P -= M->Building->BuildingOffset;
+				}
+				else MeshPath = { A.Point.Position, FVector2D(B.Point.WorldPosition) / Scale - M->Building->BuildingOffset };
+				bool bClear = true;
+				for (int32 P = 1; P < MeshPath.Num() && bClear; ++P) for (const auto& Other : Models)
+				{
+					const FVector2D PA = MeshPath[P - 1] + M->Building->BuildingOffset - Other.Building->BuildingOffset;
+					const FVector2D PB = MeshPath[P] + M->Building->BuildingOffset - Other.Building->BuildingOffset;
 					if (!CanTravelOutside(PA, PB, Other.Building->GetFootprint(),
-						IsExteriorExitVertex(A) && A.Point.BuildingId == Other.Building->BuildingId,
-						IsExteriorExitVertex(B) && B.Point.BuildingId == Other.Building->BuildingId)
+						P == 1 && IsExteriorExitVertex(A) && A.Point.BuildingId == Other.Building->BuildingId,
+						P == MeshPath.Num() - 1 && IsExteriorExitVertex(B) && B.Point.BuildingId == Other.Building->BuildingId)
 						|| InsideOrOnBoundary((PA + PB) * 0.5, Other.Building->GetFootprint())) { bClear = false; break; }
 				}
 				if (!bClear) continue;
-				Cost = FVector::Distance(A.Point.WorldPosition, B.Point.WorldPosition) / Scale;
+				for (int32 P = 1; P < MeshPath.Num(); ++P) Cost += FVector2D::Distance(MeshPath[P - 1], MeshPath[P]);
+				if (Backend == ENavigationRouteBackend::Dijkstra) MeshPath.Reset();
 			}
 			else if (A.Point.BuildingId != B.Point.BuildingId)
 			{
@@ -1500,20 +1708,128 @@ namespace
 					if (Edge == INDEX_NONE || Distance > Floor->WallClearance * 1.5) { bValid = false; break; }
 					Allowed.AddUnique(Edge);
 				}
-				if (!bValid || !CanTravel(A.Point.Position, B.Point.Position, M->Building->GetFootprint(), *Floor, Allowed)) continue;
-				Cost = IndoorTravelCost(A.Point.Position, B.Point.Position, M->Building->GetFootprint(), *Floor);
+				if (!bValid) continue;
+				const auto& Boundary = M->Building->GetFootprint();
+				TSet<FString> AllowedRooms;
+				const FRoomLeg* InteriorLeg = nullptr;
+				for (const int32 Vertex : {I, J}) if (Out.InteriorQueryVertices.Contains(Vertex))
+				{
+					const auto* RoomKey = Out.QueryRooms.Find(Vertex); const auto* Leg = RoomKey ? RoomLegs.Find(*RoomKey) : nullptr;
+					if (Leg) { AllowedRooms.Add(Leg->Room.Id); InteriorLeg = Leg; }
+				}
+				if (Backend == ENavigationRouteBackend::Dijkstra)
+				{
+					if (!CanTravel(A.Point.Position, B.Point.Position, Boundary, *Floor, Allowed, AllowedRooms)) continue;
+					Cost = IndoorTravelCost(A.Point.Position, B.Point.Position, Boundary, *Floor);
+				}
+				else
+				{
+					const auto* Surfaces = Meshes.Find(A.Point.BuildingId);
+					const auto* Mesh = Surfaces ? Surfaces->Find(A.Point.Floor) : nullptr;
+					if (InteriorLeg)
+					{
+						// Inside-room legs end at that room's doors (or an authored connector in
+						// the same room). The middle of the journey always uses the transit mesh.
+						if (AllowedRooms.Num() != 1 || !InsideOrOnBoundary(A.Point.Position, InteriorLeg->Room.Polygon)
+							|| !InsideOrOnBoundary(B.Point.Position, InteriorLeg->Room.Polygon)) continue;
+						Mesh = &InteriorLeg->Mesh;
+					}
+					if (!Mesh || !*Mesh || !(*Mesh)->FindPath(A.Point.Position, B.Point.Position,
+						Floor->WallClearance * 2 + 1.0 / Scale, MeshPath)) continue;
+					// Keep exact endpoints, and reject an attachment or funnel segment that crosses a wall.
+					for (int32 P = 1; P < MeshPath.Num(); ++P)
+						if (!CanTravel(MeshPath[P - 1], MeshPath[P], Boundary, *Floor, Allowed, AllowedRooms)) { bValid = false; break; }
+					if (!bValid) continue;
+					// Remove triangulation/projection points where a direct segment is already safe.
+					for (int32 P = MeshPath.Num() - 2; P > 0; --P)
+						if (CanTravel(MeshPath[P - 1], MeshPath[P + 1], Boundary, *Floor, Allowed, AllowedRooms)) MeshPath.RemoveAt(P);
+					// Retain the existing preference for comfortable wall spacing. Detour's funnel
+					// optimizes length; nearby authored turn candidates can lower our comfort cost.
+					for (int32 P = 1; !bReachabilityProbe && P + 1 < MeshPath.Num(); ++P)
+					{
+						const FVector2D Original = MeshPath[P];
+						float Best = IndoorTravelCost(MeshPath[P - 1], Original, Boundary, *Floor)
+							+ IndoorTravelCost(Original, MeshPath[P + 1], Boundary, *Floor);
+						for (const auto& Candidate : Floor->TurnPoints)
+						{
+							if (FVector2D::Distance(Candidate, Original) > Floor->PreferredWallClearance * 2) continue;
+							if (!CanTravel(MeshPath[P - 1], Candidate, Boundary, *Floor, Allowed, AllowedRooms)
+								|| !CanTravel(Candidate, MeshPath[P + 1], Boundary, *Floor, Allowed, AllowedRooms)) continue;
+							const float C = IndoorTravelCost(MeshPath[P - 1], Candidate, Boundary, *Floor)
+								+ IndoorTravelCost(Candidate, MeshPath[P + 1], Boundary, *Floor);
+							if (C < Best) { Best = C; MeshPath[P] = Candidate; }
+						}
+					}
+					// A validation probe only asks whether a portal is reachable. It never needs
+					// comfort optimization, other probes, or their distances. Static cached edges
+					// still use the normal routing cost, so validation cannot change later routes.
+					for (int32 P = 1; P < MeshPath.Num(); ++P) Cost += bReachabilityProbe
+						? FVector2D::Distance(MeshPath[P - 1], MeshPath[P]) : IndoorTravelCost(MeshPath[P - 1], MeshPath[P], Boundary, *Floor);
+				}
 			}
 			else
 			{
 				if (!CanUseConnectorBetween(A, B)) continue;
 				Cost = A.Point.Floor == 0 || B.Point.Floor == 0 ? 5.f : 20.f + FMath::Abs(LayoutValidation::LevelIndex(A.Point.Floor) - LayoutValidation::LevelIndex(B.Point.Floor)) * M->Building->GetFloorHeight() / Scale;
 			}
-			Edges.Add({ J, Cost });
+			if (MeshPath.Num() >= 2) { MeshPath.RemoveAt(MeshPath.Num() - 1); MeshPath.RemoveAt(0); }
+			else MeshPath.Reset();
+			for (auto& P : MeshPath) P += M->Building->BuildingOffset;
+			Edges.Add({ J, Cost, MoveTemp(MeshPath) });
 		}
 	}
 
 	bool FCampusGraphBuilder::Step(double Deadline)
 	{
+		while (NextMesh < PendingMeshes.Num())
+		{
+			const double Started = FPlatformTime::Seconds();
+			const auto Surface = PendingMeshes[NextMesh++];
+			TSharedPtr<FNavigationNavMesh> Mesh;
+			if (Surface.Key.IsEmpty())
+			{
+				FBox2D Bounds(ForceInit); TArray<TArray<FVector2D>> Buildings;
+				for (const auto& M : Models)
+				{
+					const FBox2D Local = UNavigationPanelWidget::GetOutdoorBounds(*M.Building);
+					Bounds += Local.Min + M.Building->BuildingOffset; Bounds += Local.Max + M.Building->BuildingOffset;
+					TArray<FVector2D>& Outline = Buildings.AddDefaulted_GetRef();
+					for (const auto& P : M.Building->GetFootprint()) Outline.Add(P + M.Building->BuildingOffset);
+				}
+				const double Pad = 100.0 / Scale; Bounds = Bounds.ExpandBy(Pad);
+				Mesh = FNavigationNavMesh::Build({ Bounds.Min, FVector2D(Bounds.Max.X, Bounds.Min.Y), Bounds.Max, FVector2D(Bounds.Min.X, Bounds.Max.Y) }, {}, Buildings, 0);
+			}
+			else
+			{
+				const auto* M = ModelFor(Surface.Key); const auto& Floor = M->Floors.FindChecked(Surface.Value);
+				TArray<FNavigationNavMesh::FWall> Walls;
+				for (const auto& Wall : Floor.Walls) Walls.Add({ Wall.A, Wall.B });
+				TArray<TArray<FVector2D>> Exclusions = Floor.RestrictedRooms;
+				for (const auto& Room : Floor.EndpointOnlyRooms) Exclusions.Add(Room.Polygon);
+				Mesh = FNavigationNavMesh::Build(M->Building->GetFootprint(), Walls, Exclusions, Floor.WallClearance);
+			}
+			if (!Mesh) MeshError = TEXT("A navigation mesh could not be built for part of the project.");
+			Meshes.FindOrAdd(Surface.Key).Add(Surface.Value, MoveTemp(Mesh));
+			StaticJoinSeconds += FPlatformTime::Seconds() - Started;
+			if (FPlatformTime::Seconds() >= Deadline) return false;
+		}
+		while (Backend == ENavigationRouteBackend::NavMesh && NextRoomLeg < PendingRoomLegs.Num())
+		{
+			auto& Leg = RoomLegs.FindChecked(PendingRoomLegs[NextRoomLeg++]); const auto* M = ModelFor(Leg.BuildingId);
+			const auto& Floor = M->Floors.FindChecked(Leg.Floor); TArray<FNavigationNavMesh::FWall> Walls;
+			// Only obstacles that can touch this room need clipping into its small endpoint mesh.
+			const FBox2D WallBounds = Leg.Room.Bounds.ExpandBy(Floor.WallClearance * 2 + FMath::Max(1.0, Leg.Room.Bounds.GetSize().GetMax() / 10000.0));
+			for (const auto& Wall : Floor.Walls)
+			{
+				FBox2D Bounds(ForceInit); Bounds += Wall.A; Bounds += Wall.B;
+				if (WallBounds.Intersect(Bounds)) Walls.Add({Wall.A, Wall.B});
+			}
+			TArray<TArray<FVector2D>> Exclusions;
+			for (const auto& Room : Floor.RestrictedRooms) if (WallBounds.Intersect(FBox2D(Room))) Exclusions.Add(Room);
+			for (const auto& Room : Floor.EndpointOnlyRooms) if (Room.Id != Leg.Room.Id && WallBounds.Intersect(Room.Bounds)) Exclusions.Add(Room.Polygon);
+			Leg.Mesh = FNavigationNavMesh::Build(Leg.Room.Polygon, Walls, Exclusions, Floor.WallClearance, false);
+			if (FPlatformTime::Seconds() >= Deadline) return false;
+		}
 		const TArray<FVertex>& Vertices = Out.Vertices;
 		TArray<TArray<FRouteGraphEdge>>& Graph = Out.Edges;
 		for (bool bFirst = true; NextVertex < Vertices.Num(); bFirst = false)
@@ -1528,7 +1844,7 @@ namespace
 				const int32 I = NextVertex++;
 				TArray<FRouteGraphEdge> Edges;
 				EdgesOf(I, Candidates, Edges);
-				for (const FRouteGraphEdge& Edge : Edges) { Graph[I].Add({ Edge.To, Edge.Cost }); Graph[Edge.To].Add({ I, Edge.Cost }); }
+				for (const FRouteGraphEdge& Edge : Edges) { Graph[I].Add(Edge); Graph[Edge.To].Add(ReverseEdge(Edge, I)); }
 				SeedJoinSeconds += FPlatformTime::Seconds() - Started;
 				continue;
 			}
@@ -1548,7 +1864,7 @@ namespace
 			for (int32 Index = 0; Index < Count; ++Index)
 			{
 				const int32 I = First + Index;
-				for (const FRouteGraphEdge& Edge : Found[Index]) Graph[Edge.To].Add({ I, Edge.Cost });
+				for (const FRouteGraphEdge& Edge : Found[Index]) Graph[Edge.To].Add(ReverseEdge(Edge, I));
 				Graph[I].Append(Found[Index]);
 			}
 			NextVertex = First + Count;
@@ -1567,7 +1883,7 @@ namespace
 	class FRouteSolver
 	{
 	public:
-		explicit FRouteSolver(const FCampusGraph& InGraph) : Graph(InGraph)
+		explicit FRouteSolver(const FCampusGraph& InGraph, float InScale = 1.f) : Graph(InGraph), RouteScale(InScale)
 		{
 			const int32 Count = Graph.Vertices.Num();
 			Distances.Init(TNumericLimits<float>::Max(), Count); Previous.Init(INDEX_NONE, Count); Visited.Init(false, Count);
@@ -1602,7 +1918,22 @@ namespace
 			if (Destination == INDEX_NONE || Distances[Destination] == TNumericLimits<float>::Max()) { Result.Error = TEXT("No route found. Check main/link entrances, room doors, and floor connectors."); return false; }
 			TArray<int32> Reverse;
 			for (int32 I = Destination; I != INDEX_NONE; I = Previous[I]) Reverse.Add(I);
-			for (int32 I = Reverse.Num() - 1; I >= 0; --I) Result.Points.Add(Graph.Vertices[Reverse[I]].Point);
+			for (int32 I = Reverse.Num() - 1; I >= 0; --I)
+			{
+				const auto& A = Graph.Vertices[Reverse[I]].Point;
+				Result.Points.Add(A);
+				if (I == 0) continue;
+				const auto* Edge = Graph.Edges[Reverse[I]].FindByPredicate([&](const auto& E) { return E.To == Reverse[I - 1]; });
+				if (!Edge) continue;
+				const FVector2D Offset = FVector2D(A.WorldPosition) / RouteScale - A.Position;
+				for (const auto& Campus : Edge->Path)
+				{
+					auto P = A; P.Position = Campus - Offset;
+					P.WorldPosition = FVector(Campus.X * RouteScale, Campus.Y * RouteScale, A.WorldPosition.Z);
+					P.ConnectorId.Reset(); P.ConnectorType = EInteriorNavNodeType::PathNode; P.bIsDoorway = false;
+					Result.Points.Add(MoveTemp(P));
+				}
+			}
 			// A visibility edge may cross a door without using its centre as a graph vertex. Keep that
 			// landmark for guidance by inserting a collinear point; the walkable path remains identical.
 			TArray<FNavigationRoutePoint> WithDoors;
@@ -1645,6 +1976,7 @@ namespace
 
 	private:
 		const FCampusGraph& Graph;
+		float RouteScale = 1.f;
 		TArray<float> Distances;
 		TArray<int32> Previous;
 		TArray<bool> Visited;
@@ -1667,14 +1999,31 @@ namespace
 		FNavigationRoutePoint Destination, FNavigationRouteResult& Result)
 	{
 		Result = {};
+		const double Started = FPlatformTime::Seconds();
 		FCampusGraphBuilder Builder(Models, Scale);
 		if (!Builder.Begin({ Start, Destination }, Result.Error)) return false;
 		Builder.Step(TNumericLimits<double>::Max());
 		if (!BothEndsFound(Builder.Out, Result)) return false;
-		FRouteSolver Solver(Builder.Out);
+		FRouteSolver Solver(Builder.Out, Scale);
+		Builder.Describe(Result.Metrics);
+		Result.Metrics.PreparationMs = (FPlatformTime::Seconds() - Started) * 1000;
+		const double SearchStarted = FPlatformTime::Seconds();
 		Solver.Step(TNumericLimits<double>::Max());
-		return Solver.Finish(Result);
+		const bool bFound = Solver.Finish(Result);
+		Result.Metrics.SearchMs = (FPlatformTime::Seconds() - SearchStarted) * 1000;
+		Result.Metrics.SearchSteps = Solver.GetSteps();
+		return bFound;
 	}
+}
+
+ENavigationRouteBackend FNavigationRoutePlanner::GetBackend()
+{
+	return CVarInNaviNavigationBackend.GetValueOnAnyThread() == 0 ? ENavigationRouteBackend::Dijkstra : ENavigationRouteBackend::NavMesh;
+}
+
+void FNavigationRoutePlanner::SetBackend(ENavigationRouteBackend Backend)
+{
+	CVarInNaviNavigationBackend->Set(Backend == ENavigationRouteBackend::Dijkstra ? 0 : 1, ECVF_SetByCode);
 }
 
 int32 FNavigationRoutePlanner::GetGraphCacheHits()
@@ -1802,6 +2151,7 @@ namespace
 // What the check keeps between slices. Only the Read part looks at live editor data; the rest works on the copies in Models.
 struct FNavigationLayoutCheck::FImpl
 {
+	const ENavigationRouteBackend Backend = FNavigationRoutePlanner::GetBackend();
 	struct FRoomProbe { FString Building, Room; int32 Floor, Seed; FVector2D Position; };
 
 	TWeakObjectPtr<const ABuildingGenerator> LiveGenerator;
@@ -1914,7 +2264,7 @@ void FNavigationLayoutCheck::FImpl::Read(LayoutValidation::FReport& Report)
 
 void FNavigationLayoutCheck::FImpl::MakeVertices(LayoutValidation::FReport& Report)
 {
-	Builder = MakeUnique<FCampusGraphBuilder>(Models, Scale);
+	Builder = MakeUnique<FCampusGraphBuilder>(Models, Scale, Backend);
 	FString Error;
 	if (Builder->Begin(Seeds, Error)) { Phase = ECheckPhase::Joining; return; }
 	LayoutValidation::FIssue Issue; Issue.Rule = TEXT("NAVIGATION_SKIPPED"); Issue.Severity = LayoutValidation::ESeverity::Warning; Issue.Message = Error;
@@ -1991,6 +2341,14 @@ void FNavigationLayoutCheck::FImpl::Finish(LayoutValidation::FReport& Report)
 	if (Queue.IsEmpty()) { NoEntryPoints(Report); return; }
 	for (int32 Head = 0; Head < Queue.Num(); ++Head) for (const auto& Edge : Graph.Edges[Queue[Head]])
 	{
+		const int32 Current = Queue[Head];
+		// Destination probes must not bridge their room's two doors during a campus check.
+		if (Graph.SeedVertices.Contains(Current)) continue;
+		if (Graph.InteriorQueryVertices.Contains(Current))
+		{
+			const auto* Own = Graph.QueryRooms.Find(Current); const auto* Next = Graph.QueryRooms.Find(Edge.To);
+			if (!Graph.InteriorQueryVertices.Contains(Edge.To) || !Own || !Next || *Own != *Next) continue;
+		}
 		if (!Reachable[Edge.To]) { Reachable[Edge.To] = true; Queue.Add(Edge.To); }
 	}
 	Report.bNavigationChecked = true;
@@ -2087,6 +2445,7 @@ namespace
 
 struct FNavigationGraphWarmup::FImpl
 {
+	const ENavigationRouteBackend Backend = FNavigationRoutePlanner::GetBackend();
 	// The copies the worker reads (they point at the buildings, which must stay), and the worker.
 	TArray<FRouteBuilding> Models;
 	float Scale = 1.f;
@@ -2134,7 +2493,7 @@ FNavigationGraphWarmup::FNavigationGraphWarmup(const ABuildingGenerator& Generat
 		for (const TArray<FRouteBuilding>& Set : Sets)
 		{
 			if (State->bCancel) { bAll = false; break; }
-			FCampusGraphBuilder Builder(Set, State->Scale);
+			FCampusGraphBuilder Builder(Set, State->Scale, State->Backend);
 			FString Error;
 			if (!Builder.Begin({}, Error)) continue;
 			// Without a start and a destination: only the places of the buildings are joined, and kept when they all are.
@@ -2164,6 +2523,7 @@ void FNavigationGraphWarmup::Cancel() { if (Impl) Impl->bCancel = true; }
 // What the route search keeps between slices. As with the layout check, only the Read part looks at live editor data.
 struct FNavigationRouteJob::FImpl
 {
+	const ENavigationRouteBackend Backend = FNavigationRoutePlanner::GetBackend();
 	TWeakObjectPtr<const ABuildingGenerator> LiveGenerator;
 	TWeakObjectPtr<const AInteriorGenerator> LiveInterior;
 	FNavigationRoutePoint Start, Destination;
@@ -2319,7 +2679,7 @@ bool FNavigationRouteJob::Step(double BudgetSeconds)
 				State.PhaseSeconds[static_cast<int32>(Running)] += FPlatformTime::Seconds() - PhaseStarted;
 				return false;
 			}
-			State.Builder = MakeUnique<FCampusGraphBuilder>(State.bIndoorOnly ? State.IndoorModels : State.Models, State.Scale);
+			State.Builder = MakeUnique<FCampusGraphBuilder>(State.bIndoorOnly ? State.IndoorModels : State.Models, State.Scale, State.Backend);
 			State.Phase = State.Builder->Begin({ State.Start, State.Destination }, State.Result.Error) ? ERoutePhase::Joining : ERoutePhase::Done;
 			break;
 		case ERoutePhase::Joining:
@@ -2347,7 +2707,7 @@ bool FNavigationRouteJob::Step(double BudgetSeconds)
 			State.NoteGraph();
 			if (BothEndsFound(State.Builder->Out, State.Result))
 			{
-				State.Solver = MakeUnique<FRouteSolver>(State.Builder->Out);
+				State.Solver = MakeUnique<FRouteSolver>(State.Builder->Out, State.Scale);
 				State.Phase = ERoutePhase::Solving;
 			}
 			else State.Phase = ERoutePhase::Done;
@@ -2375,6 +2735,10 @@ bool FNavigationRouteJob::Step(double BudgetSeconds)
 	}
 	if (State.Phase == ERoutePhase::Done && !State.bLogged)
 	{
+		if (State.Builder) State.Builder->Describe(State.Result.Metrics);
+		State.Result.Metrics.PreparationMs = 1000 * (State.PhaseSeconds[0] + State.PhaseSeconds[1] + State.PhaseSeconds[2]);
+		State.Result.Metrics.SearchMs = 1000 * State.PhaseSeconds[3];
+		State.Result.Metrics.SearchSteps = State.Solver ? State.Solver->GetSteps() : 0;
 		State.bLogged = true;
 		State.LogTimings();
 	}

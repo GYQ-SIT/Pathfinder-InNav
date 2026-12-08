@@ -228,6 +228,7 @@
 								"id": "E2-01-OUTSIDE-ENTRY",
 								"name": "Outside Entry Vestibule",
 								"access": "public",
+								"allowTransit": true,
 								"requireKey": false,
 								"closed": true,
 								"footprint": [

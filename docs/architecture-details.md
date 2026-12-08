@@ -38,7 +38,7 @@ stored or currently edited interior. The result is a schematic layout, not a sur
 | Blueprint involvement | Existing `WBP_*` and test assets remain. The default `TestingMap` references the startup widget; core logic and native screen implementations are C++. The project is not Blueprint-free |
 | Geometry | Runtime procedural mesh components for building/interior geometry; separate road and context-building actors |
 | Storage | Versioned JSON projects and local preferences/layouts; SQLite campus database via SQLiteCore |
-| Navigation | `FNavigationRoutePlanner`: visibility graph over actual boundaries, walls, openings and connectors, searched with Dijkstra; no Unreal NavMesh dependency |
+| Navigation | `FNavigationRoutePlanner` defaults to authored polygon meshes, constructed with GeometryAlgorithms/GeometryCore and searched with the engine's bundled Detour A*. Dijkstra selects among authored floor/building connectors. The original visibility graph remains available through `innavi.NavigationBackend 0`; neither backend depends on displayed collision or a world `UNavigationSystemV1`. See the [NavMesh comparison](performance.md#navmesh-migration-comparison-2026-12-09). |
 | Package distribution | Native Unreal plugin distributed as an npm source package through GitHub Packages; compiled by UnrealBuildTool |
 | Delivery | GitHub Actions; hosted Linux checks, self-hosted Windows Unreal builds/releases, self-hosted Linux wiki deployment |
 | Documentation | Markdown under `docs/`, built with MkDocs |
@@ -153,11 +153,11 @@ Each place combo combines search and selection, retains its query through option
 Start/destination picking remains active until toggled off or replaced by another mouse tool.
 
 The planner uses walls/openings, walkable representative room destinations, grouped floor connectors and main/link entrances, including
-link-floor elevation checks. Private/key-required room restrictions and connector preferences apply. Layout revisions invalidate active
+link-floor elevation checks. Private/key-required room restrictions and connector preferences apply. A separate `RoomTransit` policy permits intermediate travel automatically through Corridor, Lift lobby and Study area, with an optional per-room `allowTransit` override. Other closed rooms attach only as actual starts/destinations: the static mesh excludes their interiors, while query-local room meshes attach endpoints to doors. Legacy visibility edges apply the same permission. Connectivity validation treats destination probes as leaves, so testing many rooms cannot create a shortcut through one of them. Layout revisions invalidate active
 routes and cached graph data; moved endpoints refresh and unavailable/deleted stops are exposed for correction rather than silently
 substituted. `NavigationInstructions` keeps desktop and mobile distance/turn/door/building/floor wording consistent.
 
-The reusable campus graph is keyed by geometry, doors, connectors, entrances, scale and routing preferences. It is shared between route
+The reusable campus graph is keyed by geometry, resolved room-transit exclusions, doors, connectors, entrances, scale and routing preferences. Persistent graph version 4 discards graphs predating the transit rule; endpoint room legs are never persisted. It is shared between route
 legs and validation until inputs change. Pairwise graph joining uses parallel work over geometry data; it does not turn the entire route
 request into an asynchronous actor operation. Desktop route jobs advance in budgeted game-thread slices with progress and cancellation;
 mobile `BeginRoute` jobs are also advanced across frames and superseded requests are cancelled. Synchronous route APIs remain available

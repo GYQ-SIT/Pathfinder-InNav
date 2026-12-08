@@ -860,6 +860,10 @@ private:
 	// The room's type, picked from RoomTypes::All(); saved with Save changes.
 	UPROPERTY()
 	UComboBoxString* RoomTypeComboBox = nullptr;
+	UPROPERTY()
+	UComboBoxString* RoomTransitComboBox = nullptr;
+	UPROPERTY()
+	UVerticalBox* RoomTransitFields = nullptr;
 
 	UPROPERTY()
 	UButton* ApplyRoomButton = nullptr;

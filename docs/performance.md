@@ -1,5 +1,138 @@
 # Performance: budgets and measurements
 
+## Room-transit rule verification (2026-12-09)
+
+Room access and through travel are now independent. The optional room JSON field `allowTransit` is `true` for permitted passageways and `false` for rooms that can only contain an actual start or destination. Omitting it uses the type default: Corridor, Lift lobby and Study area permit transit; all other closed room types are endpoint-only. Private and key-only rooms remain inaccessible even with `allowTransit: true`. Open wall partitions are not rooms for this rule.
+
+The room editor exposes **THROUGH TRAVEL** with **By room type**, **Allow through travel** and **Start or destination only**. Saving, reload, Undo/Redo and copying preserve the choice. Both editor and phone routing use this shared rule. Existing files need no migration, but their routes may change because rooms previously used as shortcuts are now excluded by default. When permitted circulation is disconnected, routing reports no route.
+
+The reusable NavMesh excludes endpoint-only rooms. Small query-local meshes attach the actual endpoint rooms to their doors, including concave room interiors. The Dijkstra comparison backend applies the same transit constraint and adds interior turns only for the actual endpoint rooms. Graph cache version 4 and resolved transit exclusions prevent old cached paths from bypassing the rule. Connectivity validation treats destination probes as leaves so they cannot connect opposite doors of a room under test.
+
+`InNavi.Navigation.RoomTransit` covers a public two-door classroom, explicit allow/deny, automatic circulation types, private/key-only access, endpoint arrival/departure, stored JSON routing, cache invalidation, cancellation, concave and angled generated rooms, authoring persistence and a room that is the only bridge to another room. The independent real-project accuracy oracle also treats forbidden non-endpoint room transit as a test failure, while retaining permitted study-area counts separately for comparison with the historical audit.
+
+Room-local boundaries represent room ownership; physical wall segments provide their clearance, leaving open door mouths available. If clipping leaves vertex clusters that prevent constrained triangulation, the builder retries after simplifying within one tenth of a quantization cell. Its three-cell safety guard remains in place, constrained edges are still validated, and returned edges still pass independent planner wall/transit checks. Nearby-obstacle bounds reduce endpoint-mesh preparation work.
+
+### Route accuracy
+
+The same 2,610-query E2/3 corpus was rerun against the rule. Both backends found **2,542 routes**, with **zero reachability disagreements**, **zero forbidden room transits**, **zero solid-wall crossings** and **zero clearance failures**. The independent oracle checked 24,033 Dijkstra walking segments and 28,731 NavMesh segments. Minimum observed room-wall clearance was 33.9255 cm and 30.0081 cm respectively, against a 30 cm requirement on this project.
+
+Only permitted Study area transit remains: 138 routes for each backend. The earlier audit flagged 88 Dijkstra / 40 NavMesh routes through labs, 20 / 21 through lecture halls and one each through a meeting room; all those non-endpoint room traversals are now zero.
+
+All same-floor room-pair and cross-floor reachability results are unchanged (2,318 and 127 successes respectively). One of the 98 door-approach queries, query 2554 at the level-6 Project Hub - Collaboration lab (`SQL-1161271361-06-04`), is now disconnected under the rule. Total unreachable queries therefore increase from 67 to 68. A planner must report that disconnection rather than use an endpoint-only room as a passageway; an administrator can explicitly permit transit if that space is intended circulation. The fixture's **Outside Entry Vestibule** is explicitly marked `allowTransit: true` to retain its intended circulation role, without permitting ordinary rooms globally.
+
+The [post-rule audit](measurements/navigation-transit-2026-12-09.json) preserves the full corpus, findings, source/data hashes and newly unreachable query. These checks establish consistency with the authored map, rather than surveyed building or Android-device accuracy.
+
+### Timing and efficiency with the rule enabled
+
+The same Windows Development/null-RHI method was rerun with transit enforced in both backends: three cache-cold trials, 48 warm planner queries per project, cache files disabled, and identical endpoints. The [measurement record](measurements/navigation-backends-transit-2026-12-09.json) includes every sample, source/data hashes and implementation counters. Cold means the routing cache was cleared, rather than a fresh operating-system process.
+
+| Project | Dijkstra cold median | NavMesh cold median | Dijkstra warm median / p95 | NavMesh warm median / p95 | Found, each backend |
+|---------|----------------------|---------------------|----------------------------|---------------------------|---------------------|
+| Small E2 fixture | 7.08 ms | 5.39 ms | 2.78 / 3.83 ms | 1.48 / 1.92 ms | 24 / 48 |
+| Three buildings and outdoor routes | 10.98 ms | 9.37 ms | 4.44 / 7.84 ms | 1.41 / 1.97 ms | 48 / 48 |
+| Real E2/3 project | 499.63 ms | 293.97 ms | 60.19 / 102.61 ms | 43.28 / 67.65 ms | 48 / 48 |
+
+In this run, real-project NavMesh was **1.70x faster cold**, with **28.1% lower warm median** and **34.1% lower warm p95** than Dijkstra under the same rule. These are descriptive desktop samples, rather than proof of a device-wide speedup. The small fixture includes a deliberately sealed room, accounting for its unreachable pairs.
+
+For the real project, maximum observed query graph arrays were 3,868,568 B for Dijkstra and 317,144 B for NavMesh; NavMesh additionally used 1,134,408 B of serialized mesh buffers, including endpoint-room meshes. Vertex/edge counts were 5,910 / 111,792 versus 177 / 3,420, with 8,321 NavMesh polygons. These counters exclude cached copies, model data, maps/sets, strings, query scratch allocations and process memory, so they are not a total-RAM comparison. Different geometric costs can produce different valid route lengths; shorter routes do not establish greater real-world accuracy.
+
+The phone adapter on Windows also retained identical reachability (23/24 in the three-building fixture, 21/24 on the real project). Its real-project cold sample was 695.33 ms Dijkstra versus 320.02 ms NavMesh; warm median / p95 were 64.12 / 86.62 ms versus 49.67 / 73.95 ms. This adapter uses the shared rule, but these are not Android-device timings.
+
+Validation: **404 automation tests passed, zero failed**, including all five room-transit tests and both independent accuracy tests. Windows Development editor and standalone game builds passed. MSVC static analysis passed with zero product-code errors or warnings; test-only nullability warnings remain excluded by the repository's existing checker. Repository lint checked 891 files with zero problems, and all 25 schema tests passed. The records note a subsequent namespace qualification of the same accuracy-reader helper for static-analysis compatibility; runtime routing and measured oracle behavior are unchanged. Android SDK/NDK is unavailable here, so no APK rebuild or Android-device timing is claimed.
+
+Reproduce the targeted checks with `Automation RunTests InNavi.Navigation.RoomTransit`, `Automation RunTests InNavi.Navigation.Accuracy` and `Automation RunTests InNavi.Performance.NavigationBackends`, using the headless command below with the corresponding filter. The full regression filter is `InNavi.`.
+
+## Route geometry and room traversal audit before the transit rule (2026-12-09)
+
+**Historical baseline, before the separate transit rule above:** both backends treated public rooms as walkable through their authored doors. A controlled classroom with two opposite doors reproduced that shortcut in both backends. Private, key-only and sealed classrooms were avoided, windows remained solid, and legitimate room arrivals/departures through doors retained their clearance.
+
+The independent audit in `NavigationAccuracyTests.cpp` checks returned paths against the original `Data/E2_Filled.json` room polygons and openings. It analytically splits complete route segments at polygon intersections, checks solid wall segments with doors/voids removed and windows retained, and checks the 20 cm safety gap plus half wall thickness. The numerical clearance tolerance is 0.05 cm. It also checks restricted-room interiors, leaving the building footprint on an indoor walking segment, outdoor paths entering buildings, floor-connector identities and world/footprint XY consistency. Abstract floor changes and explicit building links are not interpreted as walks through a floor plane. This oracle does not call the planner's wall, visibility or NavMesh predicates; an injected wall-crossing route verifies that it detects a bad path.
+
+The corpus contains **2,610 identical queries per backend**: every unordered same-floor pair among all **209 closed rooms**, **135 cross-floor queries** covering every floor pair with all connectors, lift-only and stairs-only preferences, and **98 pairs of outside-room door approaches**. These approaches are outside the room being probed; some lie in neighbouring public study spaces. The other five room records are open partitions; they are included as walls, not destinations. Both backends found **2,543 routes** and failed to find the same 67 routes. The audit checked 24,444 returned walking segments for Dijkstra and 34,854 for NavMesh.
+
+| Result on successful routes | Dijkstra | NavMesh |
+|-----------------------------|----------|---------|
+| Solid room wall crossings | **0** | **0** |
+| Room-wall safety-clearance violations | **0** | **0** |
+| Restricted-room visits / invalid floor connectors | **0 / 0** | **0 / 0** |
+| Indoor segments outside the footprint / outdoor building intrusions | **0 / 0** | **0 / 0** |
+| Routes traversing a non-endpoint room, excluding corridors/lift lobbies | **247 (9.71%)** | **201 (7.90%)** |
+| Routes traversing a lab | **88** | **40** |
+| Routes traversing a lecture hall | **20** | **21** |
+| Routes traversing a study area | **138** | **138** |
+| Routes traversing a meeting room | **1** | **1** |
+| Routes traversing a room typed Other | **0** | **1** |
+
+A room counts as traversed when a returned segment spends more than 1 cm inside its polygon and that room contains neither endpoint. The room-type rows count routes rather than individual room visits; a route may encounter several rooms. These are **review flags**, not all errors: a study area may legitimately permit through traffic. NavMesh had fewer lab shortcuts in this sample, but still had 40, so changing the geometric representation does not enforce a room-transit policy.
+
+| Query category | Found, each backend | Dijkstra through another room | NavMesh through another room |
+|----------------|---------------------|-------------------------------|------------------------------|
+| Same floor | 2,318 | 219 | 177 |
+| Across floors | 127 | 9 | 10 |
+| Between outside-room door approaches | 98 | 19 | 14 |
+
+The figure below uses the actual returned polylines for audit query 1038 on level 5. Both routes go from Male Toilet 5-0 to Edge Computing (E2-05-05) through **Chua Thian Poh Discovery Hub 4 (E2-05-04)**, a public room typed Lab. They enter and leave through authored doors; the orange room is neither endpoint.
+
+![Both Dijkstra and NavMesh traverse the orange E2-05-04 lab through its doors](measurements/navigation-accuracy-2026-12-09.png)
+
+The [audit record](measurements/navigation-accuracy-2026-12-09.json) preserves the endpoints, query corpus, per-room counts, representative returned paths, source/data hashes and coverage. The [SVG figure](measurements/navigation-accuracy-2026-12-09.svg) can be regenerated with `python scripts/render-route-accuracy.py <audit-json> InNavi/Data/E2_Filled.json <output.svg>`.
+
+Validation: the two new accuracy automation tests passed on Windows UE 5.8.2, and the Development editor build passed. Run `Automation RunTests InNavi.Navigation.Accuracy` with the same headless command shown below to reproduce them; the generated report is `InNavi/Saved/Performance/navigation-accuracy.json`. Routing policy was left unchanged for this comparison. These tests establish geometry consistency on the authored data, not surveyed real-world accuracy or a guarantee over every possible endpoint. They do not test an Android device.
+
+This finding led to the separate **room-transit permission**, described above. Setting a room private also blocks its destination, so transit is controlled independently.
+
+## NavMesh migration comparison (2026-12-09)
+
+This baseline was measured before adding the room-transit rule. Its source hashes, timings and cache-version description refer to that earlier implementation; the transit rule uses cache version 4.
+
+The test branch now defaults to polygon navigation meshes built from authored geometry. GeometryAlgorithms clips inflated walls and restricted rooms out of each floor; GeometryCore triangulates the remaining walkable regions. Unreal's bundled Detour runs A* and funnels each local path. A smaller Dijkstra graph selects among authored lifts, stairs, escalators and building entrances. The outdoor surface is also a polygon mesh. The original visibility-graph/Dijkstra implementation remains available for comparison.
+
+Select `innavi.NavigationBackend 1` for NavMesh or `innavi.NavigationBackend 0` for the legacy backend in the Unreal console. The same setting applies to editor routing, layout connectivity validation and the phone adapter. Jobs capture their backend when created. Both backends preserve the existing route-point format, exact endpoints, connector preferences and doorway instructions. Meshes come from the data rather than displayed collision, so hiding floors does not remove their routes. File caches are now version 3, include meshes and intermediate paths, distinguish backends and verify a checksum. Version 2 caches are rebuilt. These are planar meshes per floor, not a new 3D survey or an indoor-positioning system.
+
+Measured on **2026-12-09 Singapore time**, Windows 11, **AMD Ryzen 7 7700, 8 physical cores, 16 GB RAM**, UE **5.8.2**, Development editor with null RHI. The [measurement record](measurements/navigation-backends-2026-12-09.json) includes machine information, source/data hashes, per-query timings, endpoints, route lengths and reachability. Historical measurements further down this page refer to the earlier visibility graph.
+
+The direct-planner comparison uses the same sorted endpoints and 48 queries per project and backend. It disables persistent caches, alternates backend order for three cache-cold trials, and primes the in-memory cache before measuring warm queries. Times include data preparation, local pathfinding, connector search and conversion to route points. The four-endpoint small fixture repeats four directed pairs; 24 queries are reachable in both backends. The other two projects find all 48 routes.
+
+| Project | Dijkstra cold median | NavMesh cold median | Dijkstra warm median / p95 | NavMesh warm median / p95 | Reachability disagreements |
+|---------|----------------------|---------------------|----------------------------|---------------------------|---------------------------|
+| Small E2 test fixture | 4.76 ms | 4.82 ms | 0.93 / 1.35 ms | 1.22 / 1.84 ms | 0 / 48 |
+| Three buildings, authored doors and outdoor routes | 8.99 ms | 9.85 ms | 1.30 / 1.73 ms | 1.53 / 2.43 ms | 0 / 48 |
+| Real E2/3 campus project, 214 rooms and ten floors | 724.78 ms | 387.63 ms | 34.17 / 46.55 ms | 32.98 / 41.69 ms | 0 / 48 |
+
+On the real project, NavMesh reduced median cold latency by **46.5% (1.87x faster)** and warm p95 by **10.5%**. It was slightly slower on the small fixtures. Across the 48 real-project routes, individual lengths ranged from **2.2% shorter to 1.9% longer**, with total length **0.017% longer**. The three-building routes ranged from 3.4% shorter to 3.3% longer. The small E2 fixture includes a route about 15% longer under NavMesh. Detour optimizes its polygon corridor for distance; the existing wall-comfort cost is then applied to nearby turn candidates and connector selection. These paths do not have an identical global cost optimum to the visibility graph. Length differences do not establish real-world accuracy; field walking and indoor positioning were not part of this benchmark.
+
+| Real-project routing data, maximum observed per query | Dijkstra | NavMesh |
+|------------------------------------------------------|----------|---------|
+| Connector/visibility vertices | 5,872 | 173 |
+| Directed connector/visibility edges | 160,242 | 3,730 |
+| Navigation mesh polygons | 0 | 11,727 |
+| Query graph allocated arrays | 5,005,664 B | 365,944 B |
+| Serialized mesh buffers | 0 B | 1,595,432 B |
+
+These byte counts measure one query graph's allocated arrays and the serialized mesh buffers. Both backends use the new waypoint-capable edge structure, which adds an empty array container to every legacy edge. They exclude cached graph copies, string allocations, Detour query scratch space, allocator bookkeeping and engine/process memory. They are useful implementation counters, **not a total-memory comparison against the old application binary**.
+
+The phone data adapter was also exercised on Windows, including its private routing world, worker job and instruction conversion. The source indexes the same project before timing. Each backend gets one cache-cold route and 24 warm queries; cache files remain disabled.
+
+| Phone adapter running on Windows | Dijkstra cold | NavMesh cold | Dijkstra warm median / p95 | NavMesh warm median / p95 | Reachability |
+|----------------------------------|---------------|--------------|----------------------------|---------------------------|--------------|
+| Three-building test project | 15.34 ms | 14.53 ms | 2.92 / 3.40 ms | 3.01 / 3.81 ms | Both 23 / 24 |
+| Real E2/3 campus project | 961.72 ms | 459.13 ms | 36.86 / 49.57 ms | 38.20 / 50.99 ms | Both 21 / 24 |
+
+The adapter's real-project first route was about **2.09x faster**, while warm queries were slightly slower. Adapter cases include endpoints such as entrances as well as rooms, so their reachability totals differ from the direct-planner corpus. No disagreement occurred across the 192 combined direct-planner and adapter query pairs. The cold adapter measurements are single samples; the direct-planner cold measurements use only three samples. These are desktop measurements, **not Android-device timings**, and should not be treated as statistical proof of a small warm-query improvement.
+
+Validation: **397 automation tests passed, zero failed**, including route clearance, authored door crossings, restrictions, cross-floor connectors, outdoor routes, cancellation/invalidation, cache persistence and the mobile real-data adapter. The new geometry test checks an open-wall detour and rejects partial corridors between disconnected islands. Windows Development editor and game builds passed. MSVC static analysis reported zero product-code errors or warnings; 58 test-code warnings were reported separately under the repository's existing policy. Repository lint, including the new files, checked 882 files with zero problems. Unreal Turnkey reports no valid Android SDK/NDK on this machine, so an Android APK rebuild and device benchmark were not performed.
+
+To rerun the comparison with the editor closed, build `InNaviEditor Win64 Development`, then run:
+
+```powershell
+& 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' `
+  '<repo>/InNavi/InNavi.uproject' -unattended -nullrhi -nosplash -nosound `
+  '-ExecCmds=Automation RunTests InNavi.Performance.NavigationBackends' `
+  '-TestExit=Automation Test Queue Empty' '-ReportExportPath=<repo>/InNavi/Saved/NavMeshBenchmarkReport'
+```
+
+The test writes `InNavi/Saved/Performance/navigation-backends.json`. Run `InNavi.Navigation` and `InNavi.Mobile` for focused routing regressions, or `InNavi` for the full suite.
+
 > Team **Pathfinder** · Project **InNavi** · Guidelines A3, A4, H3 (M2 Technical Guidelines)
 >
 > Measured on 2026-10-28, Unreal Engine 5.8, Windows 11, Intel Core i5-14600KF (14 cores), 32 GB RAM, on the data in this repository.

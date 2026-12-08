@@ -81,13 +81,15 @@ public:
 	int32 FloorLevel = 1;
 
 	// Access control, set by the "Create Room" step in the editor (public/private, key required).
-	// Not enforced by anything yet - this is just where the authored data lives; whichever system
-	// gates entry (navigation, gameplay) reads these off the room it cares about.
+	// Navigation blocks private/key-only rooms independently of their through-travel permission.
 	UPROPERTY()
 	bool bIsPublic = true;
 
 	UPROPERTY()
 	bool bRequiresKey = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room")
+	ERoomTransitPolicy TransitPolicy = ERoomTransitPolicy::Automatic;
 
 	// The footprint/openings as originally given to BuildWalls - what serializing this room back
 	// to JSON (see InteriorGenerator::SerializeCurrentInterior) reads from, so a saved-then-reloaded

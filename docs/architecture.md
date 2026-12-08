@@ -45,7 +45,7 @@ An arrow means **uses**. The folder `InNavi/Source/InNavi/` is flat, so the laye
 | **Phone app** | The visitor's screens. They talk to a data source through one interface, so the same screens run on real project data or on the design team's prototype data. | `Mobile*Widget`, `IMobileNavSource` with `FMobileRealSource` and `FMobileMockSource` |
 | **Data** | A project is a JSON file: buildings with outlines, floors, rooms, doors and lifts. The campus outlines come from a SQLite file made from OpenStreetMap. Saving, loading and the campus model live here. | `BuildingGenerator`, `ProjectFile`, `ProjectLibrary`, `Data/*.json`, `Data/map_extended.db` |
 | **Interior generation** | Turns floors from the data into rooms, walls, doors and lifts that can be edited, checked and undone; can also fill an empty floor with a believable layout in one click. | `InteriorGenerator`, `InteriorRoom`, `FloorLayout`, `PolyBuilding` (the building shell) |
-| **Routing** | Finds the shortest walkable way between two places, over floors and between buildings, and says it in words. Our own planner; Unreal's NavMesh is not used. | `NavigationRoutePlanner`, `NavigationInstructions`, `NavigationRouteVisualization` |
+| **Routing** | Builds polygon navigation meshes from authored floor plans and outdoor building outlines. Detour A* finds paths within each surface; a small connector graph joins floors and buildings. The visibility-graph/Dijkstra backend remains selectable for comparison. | `NavigationNavMesh`, `NavigationRoutePlanner`, `NavigationInstructions`, `NavigationRouteVisualization` |
 
 The **layout validator** is a separate plugin (`InNaviLayoutValidator`) that checks a project file for mistakes (overlapping rooms, doors that
 point at a room that is not there). It works on plain data, so it needs nothing of the editor.
@@ -56,8 +56,8 @@ point at a room that is not there). It works on plain data, so it needs nothing 
 flowchart LR
     Pick["1. Pick Start and Destination<br/>(Navigation panel, or the phone's Route page)"] --> Job["2. A route job starts<br/>(spread over frames,<br/>can be cancelled)"]
     Job --> Read["3. Read: copy every building's<br/>floors, rooms, doors, lifts<br/>and entrances"]
-    Read --> Graph["4. Graph: points at doors,<br/>wall corners, lifts, stairs<br/>and exits, joined when they<br/>can see each other"]
-    Graph --> Solve["5. Solve: shortest path<br/>(Dijkstra)"]
+    Read --> Graph["4. Build or load polygon meshes<br/>for floors and outdoor space;<br/>join authored entrances,<br/>lifts and stairs"]
+    Graph --> Solve["5. Detour A* within surfaces;<br/>Dijkstra over the small<br/>connector graph"]
     Solve --> Result["6. Route points"]
     Result --> Words["Instructions<br/>(turn left, take the lift ...)"]
     Result --> Draw["Drawing<br/>(2D plan, 3D)"]
@@ -65,8 +65,11 @@ flowchart LR
 ```
 
 - The job works on **copies** of the data, so editing while it runs cannot crash it; if the project changes under it, the search stops with a message.
-- The graph is the expensive part, so it is **cached**; it is built again only when geometry, doors, lifts, entrances or the scale change.
+- Meshes and connector paths are **cached** in memory and versioned files; geometry, doors, lifts, entrances, scale and the selected backend determine the cache key.
+- Navigation meshes use authored data rather than preview collision. Switching the displayed floor does not remove navigation surfaces, and the phone's routing world does not need Unreal's world navigation system. These meshes are planar per floor; the migration does not add surveyed ramps or indoor positioning.
+- `innavi.NavigationBackend 1` selects NavMesh (the default); `innavi.NavigationBackend 0` selects the legacy visibility graph and Dijkstra. Each job captures its backend when it starts. See [the comparison measurements](performance.md#navmesh-migration-comparison-2026-12-09).
 - The editor and the phone use the **same planner and the same wording** (`NavigationInstructions`), so a route reads the same on both.
+- Room transit is separate from access in both backends. Automatic Corridor, Lift lobby and Study area rooms allow through travel; other closed rooms permit only arrival/departure. The room's optional `allowTransit` boolean overrides this default without overriding private/key-only access. Transit meshes exclude endpoint-only rooms; query-local room legs attach actual starts/destinations through doors. Dijkstra enforces the same rule on visibility edges. See the [room-transit verification](performance.md#room-transit-rule-verification-2026-12-09).
 - Floors are numbered by **level**: 1 is the ground floor, 2, 3 ... go up, B1 is -1, and there is no level 0. A building may start on any level
   (a walkway on the third floor) or go below ground.
 
