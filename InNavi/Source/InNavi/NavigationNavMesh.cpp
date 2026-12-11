@@ -66,6 +66,7 @@ TSharedPtr<FNavigationNavMesh> FNavigationNavMesh::Build(const TArray<FVector2D>
 		Obstacles.Append(Expanded);
 	}
 	if (!Obstacles.IsEmpty() && !PolygonsDifference(Walkable, Obstacles, Walkable)) return FailedBuild(TEXT("difference"));
+	if (Walkable.IsEmpty()) return Empty();
 	TArray<unsigned short> Verts, Polys, Flags;
 	TArray<unsigned char> Areas;
 	TMap<FIntPoint, int32> Welded;
@@ -142,6 +143,11 @@ TSharedPtr<FNavigationNavMesh> FNavigationNavMesh::Build(const TArray<FVector2D>
 	return Result ? Result : FailedBuild(TEXT("Detour load"));
 }
 
+TSharedPtr<FNavigationNavMesh> FNavigationNavMesh::Empty()
+{
+	return TSharedPtr<FNavigationNavMesh>(new FNavigationNavMesh());
+}
+
 TSharedPtr<FNavigationNavMesh> FNavigationNavMesh::Load(TArray<uint8> Bytes)
 {
 	if (Bytes.Num() < sizeof(dtMeshHeader)) return nullptr;
@@ -164,11 +170,12 @@ TSharedPtr<FNavigationNavMesh> FNavigationNavMesh::Load(TArray<uint8> Bytes)
 }
 
 FNavigationNavMesh::~FNavigationNavMesh() { dtFreeNavMesh(Mesh); }
-int32 FNavigationNavMesh::GetPolygonCount() const { return static_cast<const dtNavMesh*>(Mesh)->getTile(0)->header->polyCount; }
+int32 FNavigationNavMesh::GetPolygonCount() const { return Mesh ? static_cast<const dtNavMesh*>(Mesh)->getTile(0)->header->polyCount : 0; }
 
 bool FNavigationNavMesh::FindPath(FVector2D Start, FVector2D End, double SnapDistance, TArray<FVector2D>& Out) const
 {
 	Out.Reset();
+	if (!Mesh) return false;
 	dtNavMeshQuery Query;
 	if (dtStatusFailed(Query.init(Mesh, FMath::Clamp(GetPolygonCount() + 8, 64, 65535)))) return false;
 	dtQueryFilter Filter;

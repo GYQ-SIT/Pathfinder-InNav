@@ -1,5 +1,13 @@
 # Performance: budgets and measurements
 
+## Navigation regression checks (2026-12-12)
+
+The following checks extend the December 9 measurements. Cache version 5 rebuilds older graphs once and preserves floors with no transit space.
+
+- `InNavi.Navigation.Accuracy.OpeningClearance` checks entry and exit on both planners through clear, narrow and partially obstructed openings. It checks the returned path against wall and partition clearance and requires a fully obstructed door to remain impassable.
+- `InNavi.Navigation.GraphCache.EmptyTransitFloor` clears the in-memory graph and requires a disk hit with no rebuild, including when one endpoint-only room occupies a whole floor. Travel within that room still uses a query-local mesh.
+- `InNavi.Navigation.Accuracy.RealProject` requires both planners to agree on every E2/3 query. It checks the corpus size and the expected number of reachable routes for each query type. Review changes to these expectations against the map and transit policy before updating the test.
+
 ## Room-transit rule verification (2026-12-09)
 
 Room access and through travel are now independent. The optional room JSON field `allowTransit` is `true` for permitted passageways and `false` for rooms that can only contain an actual start or destination. Omitting it uses the type default: Corridor, Lift lobby and Study area permit transit; all other closed room types are endpoint-only. Private and key-only rooms remain inaccessible even with `allowTransit: true`. Open wall partitions are not rooms for this rule.
@@ -83,7 +91,7 @@ This finding led to the separate **room-transit permission**, described above. S
 
 ## NavMesh migration comparison (2026-12-09)
 
-This baseline was measured before adding the room-transit rule. Its source hashes, timings and cache-version description refer to that earlier implementation; the transit rule uses cache version 4.
+This baseline was measured before adding the room-transit rule. Its source hashes, timings and cache-version description refer to that earlier implementation. The first room-transit release used cache version 4.
 
 The test branch now defaults to polygon navigation meshes built from authored geometry. GeometryAlgorithms clips inflated walls and restricted rooms out of each floor; GeometryCore triangulates the remaining walkable regions. Unreal's bundled Detour runs A* and funnels each local path. A smaller Dijkstra graph selects among authored lifts, stairs, escalators and building entrances. The outdoor surface is also a polygon mesh. The original visibility-graph/Dijkstra implementation remains available for comparison.
 

@@ -157,7 +157,9 @@ link-floor elevation checks. Private/key-required room restrictions and connecto
 routes and cached graph data; moved endpoints refresh and unavailable/deleted stops are exposed for correction rather than silently
 substituted. `NavigationInstructions` keeps desktop and mobile distance/turn/door/building/floor wording consistent.
 
-The reusable campus graph is keyed by geometry, resolved room-transit exclusions, doors, connectors, entrances, scale and routing preferences. Persistent graph version 4 discards graphs predating the transit rule; endpoint room legs are never persisted. It is shared between route
+For each endpoint room, the planner subtracts the required wall clearance from each door or open gap. It keeps the center when clear and selects a crossing within each remaining passage. Physical walls, access restrictions and the through-travel rule still apply to every segment.
+
+The reusable campus graph is keyed by geometry, resolved room-transit exclusions, doors, connectors, entrances, scale and routing preferences. Persistent graph version 5 records a successfully clipped floor with no transit space as an empty surface. A mesh build failure prevents the graph from entering either cache. Endpoint room legs are never persisted. The graph is shared between route
 legs and validation until inputs change. Pairwise graph joining uses parallel work over geometry data; it does not turn the entire route
 request into an asynchronous actor operation. Desktop route jobs advance in budgeted game-thread slices with progress and cancellation;
 mobile `BeginRoute` jobs are also advanced across frames and superseded requests are cancelled. Synchronous route APIs remain available

@@ -283,6 +283,97 @@ bool FInNaviAccuracyControls::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInNaviOpeningClearance, "InNavi.Navigation.Accuracy.OpeningClearance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FInNaviOpeningClearance::RunTest(const FString& Parameters)
+{
+	using namespace InNaviAccuracy;
+	const auto Original = FNavigationRoutePlanner::GetBackend();
+	ON_SCOPE_EXIT { FNavigationRoutePlanner::SetBackend(Original); FNavigationRoutePlanner::ClearGraphCache(); };
+	struct FCase
+	{
+		const TCHAR* Name;
+		float Width;
+		double Y;
+		TArray<FVector2D> Partition;
+		bool bVoid = false;
+		bool bReachable = true;
+	};
+	// Centimetres. The 90 cm case leaves 32 cm to both the lower jamb and the partition.
+	const TArray<FCase> Cases = {
+		{TEXT("clear"), 300, 410, {}},
+		{TEXT("narrow"), 61, 500, {}},
+		{TEXT("split door"), 300, 410, {{480,470},{480,530}}},
+		{TEXT("split void"), 300, 590, {{480,470},{480,530}}, true},
+		{TEXT("offset door"), 90, 487, {{490,519},{400,519}}},
+		{TEXT("blocked"), 90, 500, {{480,430},{480,570}}, false, false}
+	};
+	for (const FCase& Case : Cases)
+	{
+		FNavigationSearchFixture Fixture;
+		Fixture.Interior->ClearLoadedInterior();
+		Fixture.Generator->ClearAllBuildings();
+		const FString Id = TEXT("GAPS");
+		FMap Map;
+		auto& Building = Map.Buildings.Add(Id);
+		Building.Polygon = {{0,0},{1600,0},{1600,1000},{0,1000}};
+		Fixture.Generator->SpawnBuildingFromData(Id, Id, Building.Polygon, 1, 300, {});
+		Fixture.Interior->LoadInteriorForBuilding(Id);
+		auto& Floor = Building.Floors.Add(1);
+		FRoom Office;
+		Office.Id = TEXT("OFFICE");
+		Office.Polygon = {{500,300},{1000,300},{1000,700},{500,700}};
+		FString Error;
+		auto* Room = Fixture.Interior->CreateRoomFromFootprint(Office.Polygon, Office.Id, Office.Id, true, false, false, Error);
+		if (!TestNotNull(TEXT("office ") + Error, Room)) return false;
+		FInteriorOpening Opening;
+		Opening.Id = TEXT("WEST");
+		Opening.Type = Case.bVoid ? EInteriorOpeningType::Void : EInteriorOpeningType::Door;
+		Opening.EdgeIndex = 3;
+		Opening.Offset = 200 - Case.Width / 2;
+		Opening.Width = Case.Width;
+		Room->AddOpening(Opening);
+		Office.Gaps.Add({3, Opening.Offset, Opening.Offset + Opening.Width, true});
+		Floor.Rooms.Add(Office);
+		if (!Case.Partition.IsEmpty())
+		{
+			const auto* Wall = Fixture.Interior->CreateWallFromPoints(Case.Partition, TEXT("PARTITION"), Error);
+			if (!TestNotNull(TEXT("partition ") + Error, Wall)) return false;
+			auto& Partition = Floor.Rooms.AddDefaulted_GetRef();
+			Partition.bClosed = false;
+			Partition.Polygon = Case.Partition;
+		}
+		MakeWalls(Floor, Map.Scale);
+		FNavigationRoutePoint InsideRoom, Outside;
+		InsideRoom.BuildingId = Outside.BuildingId = Id;
+		InsideRoom.Position = {750,Case.Y};
+		Outside.Position = {250,Case.Y};
+		for (const auto Backend : {ENavigationRouteBackend::Dijkstra, ENavigationRouteBackend::NavMesh})
+		{
+			FNavigationRoutePlanner::SetBackend(Backend);
+			FNavigationRoutePlanner::ClearGraphCache();
+			for (bool bLeaving : {false, true})
+			{
+				const auto& From = bLeaving ? InsideRoom : Outside;
+				const auto& To = bLeaving ? Outside : InsideRoom;
+				const FString Label = FString::Printf(TEXT("%s %s %s"), Case.Name,
+					Backend == ENavigationRouteBackend::NavMesh ? TEXT("NavMesh") : TEXT("Dijkstra"),
+					bLeaving ? TEXT("leaving") : TEXT("entering"));
+				FNavigationRouteResult Route;
+				const bool bFound = FNavigationRoutePlanner::FindCampusRoute(*Fixture.Generator, *Fixture.Interior, From, To, Route);
+				TestEqual(Label + TEXT(" reachability"), bFound, Case.bReachable);
+				if (!bFound) continue;
+				TestTrue(Label + TEXT(" connects both endpoints"), Route.Points.Num() >= 2 &&
+					Route.Points[0].Position.Equals(From.Position) && Route.Points.Last().Position.Equals(To.Position));
+				TestFalse(Label + TEXT(" maintains full wall clearance"), Inspect(Map, Route, From, To).Unsafe());
+				TestEqual(Label + TEXT(" marks only real doors"), Route.Points.ContainsByPredicate(
+					[](const FNavigationRoutePoint& P) { return P.bIsDoorway; }), !Case.bVoid);
+			}
+		}
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInNaviRealRouteAccuracy, "InNavi.Navigation.Accuracy.RealProject", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 {
@@ -337,6 +428,9 @@ bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 		FNavigationRoutePoint A, B; A.BuildingId = B.BuildingId = Id; A.Floor = B.Floor = Level; A.Position = Approaches[0]; B.Position = Approaches.Last();
 		Queries.Add({Endpoints.Add({A, Room.Id + TEXT(" outside first door")}), Endpoints.Add({B, Room.Id + TEXT(" outside last door")}), TEXT("door_approaches"), {}});
 	}
+	// Pin coverage as well as parity. Both planners can lose the same destinations or
+	// skip the same probes if shared endpoint selection regresses.
+	TestEqual(TEXT("E2/3 query count"), Queries.Num(), 2610);
 	auto Report = MakeShared<FJsonObject>(); Report->SetStringField(TEXT("project"), TEXT("Data/E2_Filled.json")); Report->SetStringField(TEXT("recorded_utc"), FDateTime::UtcNow().ToIso8601());
 	Report->SetStringField(TEXT("method"), TEXT("Independent raw-JSON oracle; analytic complete-segment/polygon intersections, door/window/void gaps, 20cm wall gap plus half wall thickness (0.05cm tolerance). Non-endpoint room occupancy over 1cm is forbidden unless allowTransit=true or automatic Corridor/Lift lobby/Study area. Other-room counts still include permitted study areas for comparison with the pre-rule audit. Abstract floor/building links are not floor-plane walks."));
 	Report->SetNumberField(TEXT("queries_per_backend"), Queries.Num()); TArray<bool> Found[2]; TArray<TSharedPtr<FJsonValue>> Corpus, Points;
@@ -401,8 +495,18 @@ bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 		AddInfo(FString::Printf(TEXT("%s accuracy: %d/%d routes found, %d segments; unsafe %d (wall %d, clearance %d, restricted %d, outside floor %d, outdoor %d, connectors %d, stamps %d); %d routes traverse another room; min room-wall clearance %.4f cm"), *Name, Reached, Queries.Num(), Segments, Unsafe, Crossings, Clearances, Restricted, Bounds, Outdoor, Connectors, Stamps, Shortcuts, Minimum));
 		TestEqual(Name + TEXT(" has no independently detected unsafe routes"), Unsafe, 0);
 		TestEqual(Name + TEXT(" has no forbidden room transits"), Forbidden, 0);
+		TestEqual(Name + TEXT(" reachable same-floor room pairs"), FoundKinds.FindRef(TEXT("same_floor")), 2318);
+		TestEqual(Name + TEXT(" reachable cross-floor probes"), FoundKinds.FindRef(TEXT("cross_floor")), 127);
+		TestEqual(Name + TEXT(" reachable door approaches"), FoundKinds.FindRef(TEXT("door_approaches")), 97);
 	}
-	int32 Mismatches = 0; for (int32 I = 0; I < Found[0].Num(); ++I) Mismatches += Found[0][I] != Found[1][I] ? 1 : 0;
+	int32 Mismatches = 0;
+	for (int32 I = 0; I < Queries.Num(); ++I)
+	{
+		if (Found[0][I] == Found[1][I]) continue;
+		if (++Mismatches <= 10) AddInfo(FString::Printf(TEXT("Query %d: %s to %s, Dijkstra=%d NavMesh=%d"), I,
+			*Endpoints[Queries[I].From].Label, *Endpoints[Queries[I].To].Label, int32(Found[0][I]), int32(Found[1][I])));
+	}
+	TestEqual(TEXT("E2/3 reachability disagreements"), Mismatches, 0);
 	Report->SetNumberField(TEXT("reachability_disagreements"), Mismatches); AddInfo(FString::Printf(TEXT("Reachability disagreements: %d"), Mismatches));
 	FString Output; FJsonSerializer::Serialize(Report, TJsonWriterFactory<>::Create(&Output));
 	const FString Directory = FPaths::ProjectSavedDir() / TEXT("Performance"); IFileManager::Get().MakeDirectory(*Directory, true);

@@ -4,6 +4,7 @@
 #include "InteriorGenerator.h"
 #include "PolyBuilding.h"
 #include "NavigationRoutePlanner.h"
+#include "NavigationNavMesh.h"
 #include "Misc/AutomationTest.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/FileManager.h"
@@ -239,6 +240,76 @@ bool FNavigationGraphWarmupTest::RunTest(const FString& Parameters)
 	FNavigationRouteResult After;
 	TestTrue(TEXT("a route is found after a warm-up was dropped"), FNavigationRoutePlanner::FindCampusRoute(*B.Fixture.Generator, *B.Fixture.Interior, PointOf(B.Rooms[0]), PointOf(B.Rooms[1]), After));
 	TestTrue(TEXT("and it is the same route"), SameRoute(Reference, After));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavigationEmptyFloorCache, "InNavi.Navigation.GraphCache.EmptyTransitFloor",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNavigationEmptyFloorCache::RunTest(const FString& Parameters)
+{
+	const auto Original = FNavigationRoutePlanner::GetBackend();
+	const FString Directory = FPaths::ProjectSavedDir() / TEXT("AutomationTemp") / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	ON_SCOPE_EXIT
+	{
+		FNavigationRoutePlanner::WaitForGraphFiles();
+		FNavigationRoutePlanner::SetGraphFiles({}, {});
+		FNavigationRoutePlanner::SetBackend(Original);
+		FNavigationRoutePlanner::ClearGraphCache();
+		IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	};
+	FNavigationRoutePlanner::SetBackend(ENavigationRouteBackend::NavMesh);
+	FNavigationRoutePlanner::SetGraphFiles(Directory, {});
+	const TArray<FVector2D> Outline = {{0,0},{1600,0},{1600,1000},{0,1000}};
+	auto Empty = FNavigationNavMesh::Build(Outline, {}, {Outline}, 30);
+	if (!TestTrue(TEXT("a fully excluded surface is valid"), Empty.IsValid())) return false;
+	TArray<FVector2D> Path;
+	TestEqual(TEXT("no transit polygons"), Empty->GetPolygonCount(), 0);
+	TestFalse(TEXT("empty surface cannot be crossed"), Empty->FindPath({100,100}, {1200,500}, 60, Path));
+	TestFalse(TEXT("invalid geometry still fails"), FNavigationNavMesh::Build({}, {}, {}, 30).IsValid());
+	TestFalse(TEXT("missing tile bytes are not a Detour tile"), FNavigationNavMesh::Load({}).IsValid());
+
+	FNavigationSearchFixture Fixture;
+	Fixture.Interior->ClearLoadedInterior();
+	Fixture.Generator->ClearAllBuildings();
+	const FString Id = TEXT("CACHE");
+	Fixture.Generator->SpawnBuildingFromData(Id, Id, Outline, 2, 300, {});
+	Fixture.Interior->LoadInteriorForBuilding(Id);
+	FNavigationRoutePoint Start, End;
+	Start.BuildingId = End.BuildingId = Id;
+	Start.Position = {100,100};
+	End.Position = {1200,500};
+	for (bool bFullRoom : {false, true})
+	{
+		if (bFullRoom)
+		{
+			Fixture.Interior->SetActiveFloor(2);
+			FString Error;
+			auto* Room = Fixture.Interior->CreateRoomFromFootprint(Outline, TEXT("FULL"), TEXT("Full floor"), true, false, false, Error);
+			if (!TestNotNull(TEXT("full-floor room ") + Error, Room)) return false;
+			Fixture.Interior->SetActiveFloor(1);
+		}
+		const FString Label = bFullRoom ? TEXT("empty transit floor") : TEXT("ordinary floors");
+		FNavigationRoutePlanner::ClearGraphCache();
+		FNavigationRouteResult Built, Reloaded;
+		auto Find = [&](FNavigationRouteResult& Route)
+		{
+			return FNavigationRoutePlanner::FindCampusRoute(*Fixture.Generator, *Fixture.Interior, Start, End, Route);
+		};
+		TestTrue(Label + TEXT(" first-floor route"), Find(Built));
+		TestFalse(Label + TEXT(" distinct cache key"), Built.Metrics.bCacheHit);
+		FNavigationRoutePlanner::WaitForGraphFiles();
+		FNavigationRoutePlanner::ClearGraphCache();
+		TestTrue(Label + TEXT(" route after clearing memory"), Find(Reloaded));
+		TestEqual(Label + TEXT(" graph read from disk"), FNavigationRoutePlanner::GetGraphFileReads(), 1);
+		TestEqual(Label + TEXT(" no rebuild"), FNavigationRoutePlanner::GetGraphCacheMisses(), 0);
+		TestTrue(Label + TEXT(" identical route"), NavigationGraphCacheTests::SameRoute(Built, Reloaded));
+		if (bFullRoom)
+		{
+			Start.Floor = End.Floor = 2;
+			TestTrue(TEXT("room-local path still available on excluded floor"), Find(Reloaded));
+			TestTrue(TEXT("room endpoints reuse the loaded graph"), Reloaded.Metrics.bCacheHit);
+		}
+	}
 	return true;
 }
 

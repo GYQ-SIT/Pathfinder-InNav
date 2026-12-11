@@ -56,7 +56,14 @@ namespace
 		FVector2D Position = FVector2D::ZeroVector;
 	};
 
-	struct FEndpointRoom { FString Id; TArray<FVector2D> Polygon; FBox2D Bounds{ForceInit}; };
+	struct FRoomOpening { FSegment Span; bool bDoor; };
+	struct FEndpointRoom
+	{
+		FString Id;
+		TArray<FVector2D> Polygon;
+		FBox2D Bounds{ForceInit};
+		TArray<FRoomOpening> Openings;
+	};
 	struct FFloorGeometry
 	{
 		TArray<FSegment> Walls;
@@ -500,12 +507,13 @@ namespace
 			}
 			const TArray<FVector2D>& Footprint = Room->GetFootprint();
 			const bool bRestricted = Room->IsClosedLoop() && Room->bRestricted && Footprint.Num() >= 3;
+			FEndpointRoom* EndpointRoom = nullptr;
 			if (bRestricted)
 			{
 				Geometry.RestrictedRooms.Add(Footprint);
 			}
 			else if (Room->IsClosedLoop() && !Room->bAllowTransit && Footprint.Num() >= 3)
-				Geometry.EndpointOnlyRooms.Add({ Room->RoomId, Footprint, FBox2D(Footprint) });
+				EndpointRoom = &Geometry.EndpointOnlyRooms.Add_GetRef({ Room->RoomId, Footprint, FBox2D(Footprint), {} });
 			const int32 NumEdges = Room->IsClosedLoop() ? Footprint.Num() : Footprint.Num() - 1;
 			for (int32 EdgeIndex = 0; EdgeIndex < NumEdges; ++EdgeIndex)
 			{
@@ -540,10 +548,12 @@ namespace
 						Gaps.Add(TPair<double, double>(Begin, End));
 						const FVector2D DoorPosition = A + Direction * ((Begin + End) * 0.5);
 						Geometry.DoorPoints.Add(DoorPosition);
+						const FSegment Span{ A + Direction * Begin, A + Direction * End };
+						if (EndpointRoom) EndpointRoom->Openings.Add({Span, Opening.Type == EInteriorOpeningType::Door});
 						if (Opening.Type == EInteriorOpeningType::Door)
 						{
 							Geometry.RoomDoors.Add(DoorPosition);
-							Geometry.DoorSegments.Add({ A + Direction * Begin, A + Direction * End });
+							Geometry.DoorSegments.Add(Span);
 						}
 						// Leaving a doorway sideways can intersect the clearance capsules of its jambs.
 						// Supply a point on each side where the route can turn after crossing normally.
@@ -1097,7 +1107,8 @@ namespace
 	// ---- The graph in files ----
 	// Bump when the vertices or the edges are made differently (so that files of the old way are not found). 2: one outdoor point at each convex corner of a
 	// building instead of sixteen around every corner. 3: backend-specific meshes, intermediate paths and checksum. 4: room-transit exclusions.
-	constexpr uint32 GraphFileVersion = 4;
+	// 5: only a successfully clipped, empty surface may have a zero-length payload.
+	constexpr uint32 GraphFileVersion = 5;
 	constexpr uint32 GraphFileMagic = 0x464B4749u;
 
 	struct FGraphFiles
@@ -1177,7 +1188,7 @@ namespace
 				FString Id = Building.Key; int32 Floors = Building.Value.Num(); Writer << Id << Floors;
 				for (const auto& Floor : Building.Value)
 				{
-					int32 Level = Floor.Key; TArray<uint8> Data = Floor.Value ? Floor.Value->GetData() : TArray<uint8>();
+					int32 Level = Floor.Key; TArray<uint8> Data = Floor.Value->GetData();
 					Writer << Level << Data;
 				}
 			}
@@ -1248,7 +1259,12 @@ namespace
 				for (int32 F = 0; F < Floors; ++F)
 				{
 					int32 Level = 0, Size = 0; Reader << Level << Size;
-					if (Size < 0 || Size > Reader.TotalSize() - Reader.Tell()) { bGood = false; break; }
+					if (Reader.IsError() || Size < 0 || Size > Reader.TotalSize() - Reader.Tell()) { bGood = false; break; }
+					if (Size == 0)
+					{
+						Graph->Meshes.FindOrAdd(Id).Add(Level, FNavigationNavMesh::Empty());
+						continue;
+					}
 					TArray<uint8> Data; Data.SetNum(Size); Reader.Serialize(Data.GetData(), Size);
 					auto Mesh = FNavigationNavMesh::Load(MoveTemp(Data));
 					if (!Mesh) { bGood = false; break; }
@@ -1349,7 +1365,7 @@ namespace
 		double StaticJoinSeconds = 0.0;
 		double SeedJoinSeconds = 0.0;
 		bool bCacheHit = false;
-		FString MeshError;
+		bool bMeshBuildFailed = false;
 		void Describe(FNavigationRouteMetrics& Metrics) const
 		{
 			Metrics.Backend = Backend; Metrics.bCacheHit = bCacheHit;
@@ -1382,6 +1398,9 @@ namespace
 		void StoreStatic()
 		{
 			bStaticStored = true;
+			// A failed surface can still leave other floors routable for this query.
+			// Never make the incomplete graph a permanent result, even in memory.
+			if (bMeshBuildFailed) return;
 			TSharedRef<FStaticGraph> Kept = MakeShared<FStaticGraph>();
 			Kept->Vertices.Append(Out.Vertices.GetData(), StaticCount);
 			Kept->Edges.Append(Out.Edges.GetData(), StaticCount);
@@ -1421,6 +1440,77 @@ namespace
 		int32 StaticCount = 0;
 		bool bStaticStored = false;
 	};
+
+	// Intersect the opening line with the clearance capsule around each wall. In opening
+	// coordinates the line is Y=0. Each capsule is convex, so the two end discs and
+	// the two parallel sides together cut out at most one interval.
+	void FindOpeningCrossings(const FSegment& Span, const FFloorGeometry& Floor,
+		const TArray<FVector2D>& Boundary, TArray<FVector2D>& Crossings)
+	{
+		Crossings.Reset();
+		const double Length = (Span.B - Span.A).Size();
+		if (Length <= GeometryEpsilon) return;
+		const FVector2D Axis = (Span.B - Span.A) / Length;
+		const double Radius = Floor.WallClearance;
+		const FBox2D Bounds = FBox2D(Span.A.ComponentMin(Span.B), Span.A.ComponentMax(Span.B)).ExpandBy(Radius);
+		struct FInterval { double Begin, End; };
+		TArray<FInterval, TInlineAllocator<8>> Blocked;
+		auto ClipWall = [&](FVector2D A, FVector2D B)
+		{
+			if (!Bounds.Intersect(FBox2D(A.ComponentMin(B), A.ComponentMax(B)))) return;
+			auto Local = [&](FVector2D P)
+			{
+				return FVector2D(FVector2D::DotProduct(P - Span.A, Axis), FVector2D::CrossProduct(Axis, P - Span.A));
+			};
+			A = Local(A);
+			B = Local(B);
+			double Lo = Length, Hi = 0;
+			for (const FVector2D P : {A, B})
+			{
+				if (FMath::Abs(P.Y) >= Radius) continue;
+				const double Half = FMath::Sqrt(Radius * Radius - P.Y * P.Y);
+				Lo = FMath::Min(Lo, P.X - Half);
+				Hi = FMath::Max(Hi, P.X + Half);
+			}
+			const FVector2D D = B - A;
+			if (FMath::Abs(D.Y) > 1.e-12)
+			{
+				const FVector2D Offset = FVector2D(-D.Y, D.X) * (Radius / D.Size());
+				for (const FVector2D Start : {A + Offset, A - Offset})
+				{
+					const double T = -Start.Y / D.Y;
+					if (T < 0 || T > 1) continue;
+					const double X = Start.X + T * D.X;
+					Lo = FMath::Min(Lo, X);
+					Hi = FMath::Max(Hi, X);
+				}
+			}
+			if (Hi > Lo) Blocked.Add({Lo, Hi});
+		};
+		for (const auto& Wall : Floor.Walls) ClipWall(Wall.A, Wall.B);
+		for (int32 I = 0; I < Boundary.Num(); ++I) ClipWall(Boundary[I], Boundary[(I + 1) % Boundary.Num()]);
+		Blocked.Sort([](const FInterval& A, const FInterval& B) { return A.Begin < B.Begin; });
+
+		// Preserve the usual crossing on clear doors, including an exact-clearance fit.
+		// A partition can split a wide opening into several disconnected passages.
+		const FVector2D Centre = (Span.A + Span.B) * 0.5;
+		const bool bCentreClear = IsPointClearOfWalls(Centre, Boundary, Floor);
+		if (bCentreClear) Crossings.Add(Centre);
+		auto AddPassage = [&](double Begin, double End)
+		{
+			if (End - Begin <= GeometryEpsilon) return;
+			if (bCentreClear && Begin <= Length * 0.5 && End >= Length * 0.5) return;
+			const FVector2D P = Span.A + Axis * ((Begin + End) * 0.5);
+			if (IsPointClearOfWalls(P, Boundary, Floor)) Crossings.Add(P);
+		};
+		double Cursor = 0;
+		for (const auto& Interval : Blocked)
+		{
+			AddPassage(Cursor, Interval.Begin);
+			Cursor = FMath::Max(Cursor, Interval.End);
+		}
+		AddPassage(Cursor, Length);
+	}
 
 	bool FCampusGraphBuilder::Begin(const TArray<FNavigationRoutePoint>& Seeds, FString& Error)
 	{
@@ -1553,22 +1643,20 @@ namespace
 		{
 			const auto& Leg = RoomLegs.FindChecked(RoomKey); const auto* M = ModelFor(Leg.BuildingId);
 			const auto& Floor = M->Floors.FindChecked(Leg.Floor);
-			auto Attach = [&](FVector2D Position, bool Interior)
+			auto Attach = [&](FVector2D Position, bool Interior, bool bDoorway)
 			{
 				FNavigationRoutePoint P; P.BuildingId = Leg.BuildingId; P.Floor = Leg.Floor; P.Position = Position;
-				P.bIsDoorway = Floor.RoomDoors.Contains(Position); Stamp(P, *M->Building);
+				P.bIsDoorway = bDoorway; Stamp(P, *M->Building);
 				const int32 Index = Vertices.Add({P, {}}); Out.QueryRooms.Add(Index, RoomKey);
 				if (Interior) Out.InteriorQueryVertices.Add(Index);
 			};
 			if (Backend == ENavigationRouteBackend::NavMesh)
 			{
-				TArray<FVector2D> Added;
-				for (const auto& Door : Floor.DoorPoints)
+				TArray<FVector2D> Crossings;
+				for (const auto& Opening : Leg.Room.Openings)
 				{
-					bool OnRoom = false;
-					for (int32 E = 0; E < Leg.Room.Polygon.Num(); ++E)
-						OnRoom |= PointToSegmentDistance(Door, Leg.Room.Polygon[E], Leg.Room.Polygon[(E + 1) % Leg.Room.Polygon.Num()]) <= GeometryEpsilon;
-					if (OnRoom && !Added.Contains(Door)) { Added.Add(Door); Attach(Door, false); }
+					FindOpeningCrossings(Opening.Span, Floor, M->Building->GetFootprint(), Crossings);
+					for (const FVector2D P : Crossings) Attach(P, false, Opening.bDoor);
 				}
 			}
 			else
@@ -1576,7 +1664,8 @@ namespace
 				// Only the endpoint room gets query-local visibility turns. The kept transit
 				// graph cannot use those interior turns as a bridge through unrelated rooms.
 				for (const auto& Turn : Floor.TurnPoints)
-					if (InsideOrOnBoundary(Turn, Leg.Room.Polygon) && IsPointClearOfWalls(Turn, M->Building->GetFootprint(), Floor)) Attach(Turn, true);
+					if (InsideOrOnBoundary(Turn, Leg.Room.Polygon) && IsPointClearOfWalls(Turn, M->Building->GetFootprint(), Floor))
+						Attach(Turn, true, Floor.RoomDoors.Contains(Turn));
 			}
 		}
 		TArray<TArray<FRouteGraphEdge>>& Graph = Out.Edges;
@@ -1808,7 +1897,11 @@ namespace
 				for (const auto& Room : Floor.EndpointOnlyRooms) Exclusions.Add(Room.Polygon);
 				Mesh = FNavigationNavMesh::Build(M->Building->GetFootprint(), Walls, Exclusions, Floor.WallClearance);
 			}
-			if (!Mesh) MeshError = TEXT("A navigation mesh could not be built for part of the project.");
+			if (!Mesh)
+			{
+				bMeshBuildFailed = true;
+				UE_LOG(LogTemp, Warning, TEXT("[NavMesh] Build failed for '%s' floor %d. Skipping graph cache."), *Surface.Key, Surface.Value);
+			}
 			Meshes.FindOrAdd(Surface.Key).Add(Surface.Value, MoveTemp(Mesh));
 			StaticJoinSeconds += FPlatformTime::Seconds() - Started;
 			if (FPlatformTime::Seconds() >= Deadline) return false;
@@ -2499,7 +2592,7 @@ FNavigationGraphWarmup::FNavigationGraphWarmup(const ABuildingGenerator& Generat
 			// Without a start and a destination: only the places of the buildings are joined, and kept when they all are.
 			const double SetStarted = FPlatformTime::Seconds();
 			while (!State->bCancel && !Builder.Step(FPlatformTime::Seconds() + 0.05)) {}
-			if (State->bCancel) bAll = false;
+			if (State->bCancel || Builder.bMeshBuildFailed) bAll = false;
 			UE_LOG(LogTemp, Display, TEXT("[RouteTiming] graph %016llx made ahead of time: %d vertices, %.2f s, %s"), Builder.GetKey(), Builder.Out.StaticCount,
 				FPlatformTime::Seconds() - SetStarted, Builder.bFromFile ? TEXT("read from a file") : Builder.bCacheHit ? TEXT("it was ready already") : TEXT("joined now"));
 		}
