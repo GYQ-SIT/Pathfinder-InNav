@@ -5976,6 +5976,10 @@ int32 ANavPlayerController::LoadInteriorInternal(const FString& BuildingId, bool
 	{
 		InteriorGen->SyncInteriorToBuildingGenerator();
 	}
+	// Room and connector IDs are local to a building. Clear the old form before reusing IDs.
+	SelectRoom(FString());
+	RoomIdsSavedOnce.Reset();
+	bReferenceImageUnlocked = false;
 	// Hide campus preview rooms while editing an individual building.
 	HideCampusInteriorPreview();
 	const int32 Result = InteriorGen->LoadInteriorForBuilding(BuildingId);
@@ -6002,6 +6006,13 @@ int32 ANavPlayerController::LoadInteriorInternal(const FString& BuildingId, bool
 	return Result;
 }
 
+void ANavPlayerController::ClearFloorSelection()
+{
+	bReferenceImageUnlocked = false;
+	// Connectors span levels. All other selection types belong to a single floor.
+	if (SelectedConnectorGroupId.IsEmpty() || GetSelectedConnectorFloors().IsEmpty()) SelectRoom(FString());
+}
+
 void ANavPlayerController::SetActiveFloor(int32 Level)
 {
 	SetFullRouteViewEnabled(false);
@@ -6011,11 +6022,9 @@ void ANavPlayerController::SetActiveFloor(int32 Level)
 		return;
 	}
 
-	// A selection of several rooms belongs to the floor it was made on; it would otherwise go on, out of sight, on another floor.
-	if (IsMultiSelection() && InteriorGen->GetActiveFloor() != Level) SetRoomSelection(TArray<FString>());
-	// The picture of this floor is locked again on another floor: unlocked, it is on top of everything and takes the mouse.
-	if (InteriorGen->GetActiveFloor() != Level) bReferenceImageUnlocked = false;
+	const int32 PreviousLevel = InteriorGen->GetActiveFloor();
 	InteriorGen->SetActiveFloor(Level);
+	if (PreviousLevel != InteriorGen->GetActiveFloor()) ClearFloorSelection();
 	RepositionCameraToActiveFloor();
 	// A selected connector's marker is a separate actor per floor (see
 	// AInteriorGenerator::SetActiveFloor's own per-floor hide/show) - re-sync which one is tinted so
@@ -6050,6 +6059,7 @@ int32 ANavPlayerController::AddFloor()
 	else
 	{
 		bHasUnsavedChanges = true;
+		ClearFloorSelection();
 		RepositionCameraToActiveFloor();
 		OnActiveFloorChanged.Broadcast();
 	}
@@ -6073,6 +6083,7 @@ int32 ANavPlayerController::AddFloorBelow()
 	else
 	{
 		bHasUnsavedChanges = true;
+		ClearFloorSelection();
 		RepositionCameraToActiveFloor();
 		OnActiveFloorChanged.Broadcast();
 	}
@@ -6097,6 +6108,7 @@ bool ANavPlayerController::SetFloorRange(int32 FirstLevel, int32 LastLevel)
 	else
 	{
 		bHasUnsavedChanges = true;
+		ClearFloorSelection();
 		RepositionCameraToActiveFloor();
 		OnActiveFloorChanged.Broadcast();
 	}
@@ -6120,6 +6132,7 @@ bool ANavPlayerController::RemoveFloor(int32 Level)
 	else
 	{
 		bHasUnsavedChanges = true;
+		ClearFloorSelection();
 		RepositionCameraToActiveFloor();
 		OnActiveFloorChanged.Broadcast();
 	}

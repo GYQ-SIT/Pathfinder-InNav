@@ -131,7 +131,7 @@ FNavigation3DView UNavigationRouteVisualization::BuildView(const TArray<FNavigat
 				continue;
 			}
 			// The outdoor and indoor sides coincide at ground level: one label suffices.
-			if (bExterior && !bDeparting)
+			if (bExterior && !bDeparting && Visible(From))
 			{
 				continue;
 			}

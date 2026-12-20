@@ -1878,6 +1878,7 @@ private:
 	// Re-runs PositionCameraForFloor for whichever building/floor is currently loaded - called after
 	// SetActiveFloor/AddFloor/RemoveFloor so the camera follows floor changes made while already
 	// inside interior editing. No-op if nothing is loaded.
+	void ClearFloorSelection();
 	void RepositionCameraToActiveFloor();
 
 	// Pulls the pawn up to a tilted overview looking down at the whole building cluster's combined

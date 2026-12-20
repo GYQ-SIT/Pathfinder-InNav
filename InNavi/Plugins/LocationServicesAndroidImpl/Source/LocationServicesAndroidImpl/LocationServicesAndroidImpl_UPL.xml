@@ -51,7 +51,7 @@
 	private int LocationServicesPower;
     private float LocationServicesUpdateFrequency;
     private float LocationServicesMinDistance;
-    private Location LastReportedLocation = null;
+    private volatile Location LastReportedLocation = null;
     private LocationListener LocationListen	= null;
 
     public boolean AndroidThunkJava_InitLocationServices(int Accuracy, float UpdateFrequency, float MinDistanceFilter)
@@ -115,18 +115,18 @@
 
 		if(locationManager != null)
 		{
-			LocationListen = new LocationListener()
+			final LocationListener listener = new LocationListener()
 			{
 				public void onLocationChanged(Location location)
 				{		  
 					// Called when a new location is found by the network location provider. Save off the value for GetLastKnownLocation and send off an event
 					LastReportedLocation = location;
 			  
-					nativeHandleLocationChanged(LastReportedLocation.getTime(),
-						LastReportedLocation.getLongitude(),
-						LastReportedLocation.getLatitude(),
-						LastReportedLocation.getAccuracy(),
-						LastReportedLocation.getAltitude());
+					nativeHandleLocationChanged(location.getTime(),
+						location.getLongitude(),
+						location.getLatitude(),
+						location.getAccuracy(),
+						location.getAltitude());
 				}
 
 				public void onStatusChanged(String provider, int status, Bundle extras)
@@ -156,29 +156,22 @@
 				}
 			};
 		  
-			//requestLocationUpdates must run on main thread
-			runOnUiThread(new Runnable()
+			// Register synchronously and deliver callbacks on the main looper. A failed
+			// registration must return false so the next location poll can retry.
+			try
 			{
-				@Override
-				public void run()
-				{
-					try
-					{
-						LocationManager locationManager = (LocationManager) activityContext.getSystemService(Context.LOCATION_SERVICE);
-
-						String providerName = GetBestLocationProvider();
-
-						locationManager.requestLocationUpdates(providerName, (long)LocationServicesUpdateFrequency, LocationServicesMinDistance, LocationListen);
-					}
-					catch (Exception e)
-					{
-						Log.debug("AndroidThunkJava_StartLocationService threw exception: " + e.getMessage());
-						e.printStackTrace();
-					}
-				}
-			});
-
-			return true;
+				String providerName = GetBestLocationProvider();
+				if (providerName == null) return false;
+				locationManager.requestLocationUpdates(providerName, (long)LocationServicesUpdateFrequency,
+					LocationServicesMinDistance, listener, android.os.Looper.getMainLooper());
+				LocationListen = listener;
+				return true;
+			}
+			catch (Exception e)
+			{
+				Log.debug("AndroidThunkJava_StartLocationService failed: " + e.getMessage());
+				return false;
+			}
         }
         else
         {
@@ -220,6 +213,7 @@
 
 		locationManager.removeUpdates(LocationListen);
 		LocationListen = null;
+		LastReportedLocation = null;
 
 		return true;
     }
@@ -251,7 +245,8 @@
 			}
         }
 		
-		if(lastLocation == null)
+		// Reject stale cached fixes before narrowing their timestamp to a float for JNI.
+		if(lastLocation == null || android.os.SystemClock.elapsedRealtimeNanos() - lastLocation.getElapsedRealtimeNanos() > 20000000000L)
 		{
 			return new float[] { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 		}

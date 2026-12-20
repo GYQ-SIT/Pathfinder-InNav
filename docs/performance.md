@@ -1,5 +1,11 @@
 # Performance: budgets and measurements
 
+## E2/3 level 2 access verification (2026-12-20)
+
+The level 2 geometry in `E2_Filled.json` now matches `SIT.json` for SR205 and the dressing rooms. Both planners recovered 59 same-floor pairs and eight cross-floor routes. The corrected clearance also made it possible to test both door approaches at SR205. All previous queries remain in the corpus.
+
+`InNavi.Navigation.Accuracy.RealProject` found 2,610 of 2,611 routes with each planner. All 2,377 same-floor pairs and 135 cross-floor probes succeeded. Of 99 door-approach probes, 98 succeeded. The level 6 Project Hub collaboration lab (`SQL-1161271361-06-04`) still cannot serve as a shortcut under the room-transit rule. The audit found no reachability disagreements, unsafe routes or forbidden room transits. It checked 24,857 Dijkstra segments and 30,138 NavMesh segments.
+
 ## Navigation regression checks (2026-12-12)
 
 The following checks extend the December 9 measurements. Cache version 5 rebuilds older graphs once and preserves floors with no transit space.

@@ -71,6 +71,12 @@ bool FNavigationPlacesListTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the stop"), Nav->GetPlaceText(1), B);
 	TestEqual(TEXT("the Destination"), Nav->GetPlaceText(2), C);
 
+	// Swapping B and the second A would put A next to itself and shift every stop label.
+	TestTrue(TEXT("a later return to the start"), Nav->AddStopToRoom(A));
+	TestEqual(TEXT("refuse consecutive duplicates"), Nav->MovePlace(2, -1), int32(INDEX_NONE));
+	TestEqual(TEXT("the original stop stays put"), Nav->GetPlaceText(1), B);
+	Nav->RemoveStop(1);
+
 	// Up and down.
 	TestEqual(TEXT("the stop moves down"), Nav->MovePlace(1, 1), 2);
 	TestEqual(TEXT("and is the Destination"), Nav->GetPlaceText(2), B);

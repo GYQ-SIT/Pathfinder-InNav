@@ -363,7 +363,7 @@ FString UMobileMapWidget::GetGpsBuildingId() const
 	{
 		return FString();
 	}
-	const double Margin = 8.0 * LevelMap.UnitsPerMetre;
+	const double Margin = 8.0 * CampusMap.UnitsPerMetre;
 	FString Nearest;
 	double NearestDistance = Margin;
 	for (const FMobileCampusBuilding& Building : CampusMap.Buildings)
@@ -735,7 +735,7 @@ FString UMobileMapWidget::PlaceAt(const FVector2D& LocalPosition, double WidgetW
 	}
 	for (const FMobileMapRoom& Room : LevelMap.Rooms)
 	{
-		if (!Room.PlaceId.IsEmpty() && PointInPolygon(LocalPosition, ToWidgetPolygon(Room.Polygon, WidgetWidth, WidgetHeight, 0.0)))
+		if (!Room.PlaceId.IsEmpty() && PointInPolygon(LocalPosition, ToWidgetPolygon(Room.Polygon, WidgetWidth, WidgetHeight, bShow3D ? SlabHeight : 0.0)))
 		{
 			return Room.PlaceId;
 		}
@@ -749,7 +749,7 @@ FString UMobileMapWidget::BuildingAt(const FVector2D& LocalPosition, double Widg
 	{
 		for (const FMobileCampusBuilding& Building : CampusMap.Buildings)
 		{
-			if (PointInPolygon(LocalPosition, ToWidgetPolygon(Building.Outline, WidgetWidth, WidgetHeight, 0.0)))
+			if (PointInPolygon(LocalPosition, ToWidgetPolygon(Building.Outline, WidgetWidth, WidgetHeight, bShow3D ? SlabHeight : 0.0)))
 			{
 				return Building.BuildingId;
 			}

@@ -33,7 +33,7 @@ namespace FullRouteViewTests
 			World->bActorsInitialized = true;
 			Controller->PlayerCameraManager = World->SpawnActor<APlayerCameraManager>();
 		}
-		void MakeRoute()
+		void MakeRoute(int32 FromFloor = 1)
 		{
 			FNavigationRouteResult Result;
 			for (int32 Index = 0; Index < 4; ++Index)
@@ -41,7 +41,7 @@ namespace FullRouteViewTests
 				FNavigationRoutePoint Point;
 				Point.BuildingId = TEXT("ROUTE");
 				Point.Position = FVector2D(10 + Index * 20, 20);
-				Point.Floor = Index < 2 ? 1 : 3;
+				Point.Floor = Index < 2 ? FromFloor : 3;
 				Result.Points.Add(Point);
 			}
 			Nav->ApplyRouteResult(Result);
@@ -106,6 +106,25 @@ bool FFullRouteRestoreTest::RunTest(const FString& Parameters)
 	F.Controller->SetFullRouteViewEnabled(true);
 	F.Nav->SetRouteGuidanceVisible(false);
 	TestFalse(TEXT("hiding route exits overview"), F.Controller->IsFullRouteViewEnabled());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFullRouteBasementTest, "InNavi.Navigation.FullRoute.Basement",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FFullRouteBasementTest::RunTest(const FString& Parameters)
+{
+	FullRouteViewTests::FFixture F;
+	if (!TestEqual(TEXT("added B1"), F.Controller->AddFloorBelow(), -1)) return false;
+	FString Error;
+	auto* Room = F.Interior->CreateRoomFromFootprint({ {10,10}, {35,10}, {35,35}, {10,35} }, TEXT("Basement"), TEXT("Room"), true, false, false, Error);
+	if (!TestNotNull(TEXT("basement room"), Room)) return false;
+	F.Controller->SetActiveFloor(1);
+	F.MakeRoute(-1);
+	F.Controller->SetFullRouteViewEnabled(true);
+	TestTrue(TEXT("overview entered"), F.Controller->IsFullRouteViewEnabled());
+	TestFalse(TEXT("B1 rooms are visible along the route"), Room->IsHidden());
+	F.Controller->SetFullRouteViewEnabled(false);
+	TestTrue(TEXT("returning to floor 1 hides B1"), Room->IsHidden());
 	return true;
 }
 

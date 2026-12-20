@@ -150,6 +150,9 @@ struct FMobileStep
 	double Metres = 0.0;
 	FVector2D Position = FVector2D::ZeroVector;
 
+	// An exit through a link door goes directly into another building.
+	bool bIndoorLink = false;
+
 	// Where the step is, as a label: "Building A · L2" (the id only when the source gave no name).
 	FString WhereText() const { return (BuildingName.IsEmpty() ? BuildingId : BuildingName) + TEXT(" · ") + LevelLabel; }
 };
@@ -226,6 +229,7 @@ struct FMobileCampusMap
 {
 	TArray<FMobileCampusBuilding> Buildings;
 	TArray<FMobileCampusFeature> Features;
+	double UnitsPerMetre = 1.0;
 };
 
 struct FMobileRoute

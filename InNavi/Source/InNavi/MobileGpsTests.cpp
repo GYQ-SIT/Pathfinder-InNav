@@ -3,6 +3,7 @@
 #include "GeoProjection.h"
 #include "MobileAppWidget.h"
 #include "MobileMapWidget.h"
+#include "MobileMockSource.h"
 #include "MobileRealSource.h"
 
 #include "Components/Button.h"
@@ -24,6 +25,8 @@ namespace
 
 		TOptional<FVector2D> Fix;
 		int32 ReadCount = 0;
+		TSharedPtr<bool> Destroyed;
+		~FFakeMobileLocationSource() override { if (Destroyed) *Destroyed = true; }
 	};
 }
 
@@ -81,6 +84,43 @@ bool FMobileGpsTest::RunTest(const FString& Parameters)
 	App->UpdateLocation(1.f);
 	TestTrue(TEXT("An invalid fix leaves the last valid dot in place"),
 		Map->GetGpsPosition().IsSet() && Map->GetGpsPosition()->IsNearlyZero());
+	App->UpdateLocation(10.f);
+	TestFalse(TEXT("prolonged loss expires the old fix"), Map->GetGpsPosition().IsSet());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMobileGpsSwitchTest, "InNavi.Mobile.GpsSiteSwitch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMobileGpsSwitchTest::RunTest(const FString& Parameters)
+{
+	struct FSites : FMobileMockSource
+	{
+		FString MappedSite;
+		TOptional<FVector2D> GetGeoOrigin(const FString& Id) override
+		{
+			if (Id == MappedSite) return FVector2D(1.4, 103.9);
+			return {};
+		}
+	};
+	auto Data = MakeShared<FSites>();
+	const auto Sites = Data->ListSites();
+	if (!TestTrue(TEXT("two sites available"), Sites.Num() >= 2)) return false;
+	Data->MappedSite = Sites[0].Id;
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* App = CreateWidget<UMobileAppWidget>(World, UMobileAppWidget::StaticClass());
+	App->SetSource(Data, Sites[0].Id);
+	const auto Widget = App->TakeWidget();
+	auto Fake = MakeUnique<FFakeMobileLocationSource>();
+	auto Released = MakeShared<bool>(false);
+	Fake->Destroyed = Released;
+	Fake->Fix = Data->GetGeoOrigin(Sites[0].Id);
+	App->SetLocationSource(MoveTemp(Fake));
+	App->UpdateLocation(0.f);
+	TestTrue(TEXT("georeferenced site shows a fix"), App->GetMapView()->GetGpsPosition().IsSet());
+	App->OpenSite(Sites[1].Id);
+	TestTrue(TEXT("leaving releases the GPS and heading source"), *Released);
+	TestFalse(TEXT("the next site has no old GPS dot"), App->GetMapView()->GetGpsPosition().IsSet());
 	return true;
 }
 

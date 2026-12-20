@@ -1393,25 +1393,7 @@ TSharedRef<SWidget> UInteriorScreenWidget::RebuildWidget()
 		FloorsWrapSizeBox->SetContent(FloorsWrap);
 		ConnectorFieldsBox->AddChildToVerticalBox(FloorsWrapSizeBox)->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f));
 
-		FloorCheckboxes.Reserve(20);
-		for (int32 FloorNumber = 1; FloorNumber <= 20; ++FloorNumber)
-		{
-			UHorizontalBox* FloorEntry = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), FName(*FString::Printf(TEXT("FloorEntry%02d"), FloorNumber)));
-
-			UCheckBox* CheckBox = WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), FName(*FString::Printf(TEXT("Chk_Floor%d"), FloorNumber)));
-			StartStyle::DarkCheckBox(CheckBox);
-			UHorizontalBoxSlot* CheckBoxSlot = FloorEntry->AddChildToHorizontalBox(CheckBox);
-			CheckBoxSlot->SetVerticalAlignment(VAlign_Center);
-
-			UTextBlock* FloorLabel = Text(WidgetTree, *FString::Printf(TEXT("Txt_Floor%dLabel"), FloorNumber), *FString::FromInt(FloorNumber), 12.f, Rgb(214, 226, 242));
-			UHorizontalBoxSlot* FloorLabelSlot = FloorEntry->AddChildToHorizontalBox(FloorLabel);
-			FloorLabelSlot->SetPadding(FMargin(2.f, 0.f, 0.f, 0.f));
-			FloorLabelSlot->SetVerticalAlignment(VAlign_Center);
-
-			FloorsWrap->AddChildToWrapBox(FloorEntry);
-			FloorCheckboxes.Add(CheckBox);
-			FloorCheckboxLabels.Add(FloorLabel);
-		}
+		EnsureConnectorFloorBoxes(20);
 
 		// One click ticks every floor of the building (a lift that serves twenty floors needs no twenty clicks), and a second click, with all ticked,
 		// clears them; untick the ones that do not belong, then Save changes.
@@ -2246,22 +2228,7 @@ void UInteriorScreenWidget::HandleBeforeProjectSave()
 	}
 	if (ConnectorFieldsBox && ConnectorFieldsBox->GetVisibility() == ESlateVisibility::Visible)
 	{
-		TArray<int32> Checked;
-		const TArray<int32> BuildingLevels = PC->GetLoadedBuildingLevels();
-		for (int32 Index = 0; Index < FloorCheckboxes.Num() && Index < BuildingLevels.Num(); ++Index)
-		{
-			const UCheckBox* CheckBox = FloorCheckboxes[Index];
-			if (CheckBox && CheckBox->GetVisibility() != ESlateVisibility::Collapsed && CheckBox->IsChecked())
-			{
-				Checked.Add(BuildingLevels[Index]);
-			}
-		}
-		TArray<int32> Current = PC->GetSelectedConnectorFloors();
-		Current.Sort();
-		if (!Checked.IsEmpty() && Checked != Current)
-		{
-			OnApplyConnectorClicked();
-		}
+		OnApplyConnectorClicked();
 	}
 }
 
@@ -2272,6 +2239,7 @@ void UInteriorScreenWidget::HandleProjectSaved()
 
 void UInteriorScreenWidget::HandleActiveFloorChanged()
 {
+	RefreshConnectorFloorsIfNeeded();
 	if (ANavPlayerController* PC = GetOwningPlayer<ANavPlayerController>()) HandleInspectionModeChanged(PC->IsInteriorInspectionEnabled());
 	RefreshFloorList();
 	RefreshLayersList();
@@ -3087,6 +3055,56 @@ void UInteriorScreenWidget::OnResizeStepChanged(float Value)
 	}
 }
 
+void UInteriorScreenWidget::EnsureConnectorFloorBoxes(int32 Count)
+{
+	using namespace StartStyle;
+	UWrapBox* FloorsWrap = CastChecked<UWrapBox>(FloorsWrapSizeBox->GetContent());
+	for (int32 FloorNumber = FloorCheckboxes.Num() + 1; FloorNumber <= Count; ++FloorNumber)
+	{
+		UHorizontalBox* FloorEntry = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), FName(*FString::Printf(TEXT("FloorEntry%02d"), FloorNumber)));
+
+		UCheckBox* CheckBox = WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), FName(*FString::Printf(TEXT("Chk_Floor%d"), FloorNumber)));
+		StartStyle::DarkCheckBox(CheckBox);
+		UHorizontalBoxSlot* CheckBoxSlot = FloorEntry->AddChildToHorizontalBox(CheckBox);
+		CheckBoxSlot->SetVerticalAlignment(VAlign_Center);
+
+		UTextBlock* FloorLabel = Text(WidgetTree, *FString::Printf(TEXT("Txt_Floor%dLabel"), FloorNumber), *FString::FromInt(FloorNumber), 12.f, Rgb(214, 226, 242));
+		UHorizontalBoxSlot* FloorLabelSlot = FloorEntry->AddChildToHorizontalBox(FloorLabel);
+		FloorLabelSlot->SetPadding(FMargin(2.f, 0.f, 0.f, 0.f));
+		FloorLabelSlot->SetVerticalAlignment(VAlign_Center);
+
+		FloorsWrap->AddChildToWrapBox(FloorEntry);
+		FloorCheckboxes.Add(CheckBox);
+		FloorCheckboxLabels.Add(FloorLabel);
+	}
+}
+
+void UInteriorScreenWidget::RefreshConnectorFloorsIfNeeded()
+{
+	auto* PC = GetOwningPlayer<ANavPlayerController>();
+	if (!PC || !ConnectorFieldsBox || ConnectorFieldsBox->GetVisibility() != ESlateVisibility::Visible) return;
+	TArray<int32> Stops = PC->GetSelectedConnectorFloors();
+	Stops.Sort();
+	if (DisplayedConnectorId != PC->GetSelectedConnectorGroupId() || ConnectorStopsAtRefresh != Stops)
+	{
+		HandleSelectedConnectorChanged(PC->GetSelectedConnectorGroupId());
+		return;
+	}
+	if (ConnectorLevels == PC->GetLoadedBuildingLevels()) return;
+
+	// A range change can move every checkbox. Carry pending edits by level, leaving new floors at their saved defaults.
+	TMap<int32, bool> Pending;
+	for (int32 Index = 0; Index < ConnectorLevels.Num(); ++Index)
+	{
+		Pending.Add(ConnectorLevels[Index], FloorCheckboxes[Index]->IsChecked());
+	}
+	HandleSelectedConnectorChanged(PC->GetSelectedConnectorGroupId());
+	for (int32 Index = 0; Index < ConnectorLevels.Num(); ++Index)
+	{
+		if (const bool* Checked = Pending.Find(ConnectorLevels[Index])) FloorCheckboxes[Index]->SetIsChecked(*Checked);
+	}
+}
+
 void UInteriorScreenWidget::HandleSelectedConnectorChanged(FString GroupId)
 {
 	if (!ConnectorFieldsBox)
@@ -3142,8 +3160,13 @@ void UInteriorScreenWidget::HandleSelectedConnectorChanged(FString GroupId)
 		ConnectorTypeText->SetText(FText::FromString(TypeName));
 	}
 
-	const TArray<int32> CurrentFloors = PC->GetSelectedConnectorFloors();
-	const TArray<int32> BuildingLevels = PC->GetLoadedBuildingLevels();
+	DisplayedConnectorId = GroupId;
+	ConnectorStopsAtRefresh = PC->GetSelectedConnectorFloors();
+	ConnectorStopsAtRefresh.Sort();
+	ConnectorLevels = PC->GetLoadedBuildingLevels();
+	EnsureConnectorFloorBoxes(ConnectorLevels.Num());
+	const auto& BuildingLevels = ConnectorLevels;
+	const auto& CurrentFloors = ConnectorStopsAtRefresh;
 	for (int32 Index = 0; Index < FloorCheckboxes.Num(); ++Index)
 	{
 		UCheckBox* CheckBox = FloorCheckboxes[Index];
@@ -3223,18 +3246,24 @@ void UInteriorScreenWidget::OnApplyConnectorClicked()
 		return;
 	}
 
+	// Do not interpret old checkbox indices against a new range, even if a change event was missed.
+	RefreshConnectorFloorsIfNeeded();
+	if (PC->GetSelectedConnectorGroupId().IsEmpty() || FloorCheckboxes.Num() < ConnectorLevels.Num()) return;
 	TArray<int32> NewFloors;
-	const TArray<int32> BuildingLevels = PC->GetLoadedBuildingLevels();
-	for (int32 Index = 0; Index < FloorCheckboxes.Num() && Index < BuildingLevels.Num(); ++Index)
+	for (int32 Index = 0; Index < ConnectorLevels.Num(); ++Index)
 	{
-		const UCheckBox* CheckBox = FloorCheckboxes[Index];
-		if (CheckBox && CheckBox->GetVisibility() != ESlateVisibility::Collapsed && CheckBox->IsChecked())
-		{
-			NewFloors.Add(BuildingLevels[Index]);
-		}
+		if (FloorCheckboxes[Index]->IsChecked()) NewFloors.Add(ConnectorLevels[Index]);
 	}
-
-	PC->SetSelectedConnectorFloors(NewFloors);
+	if (NewFloors.IsEmpty())
+	{
+		PC->OnActionFailed.Broadcast(TEXT("Select at least one floor or delete the connector. Its stops have been kept."), EActionFailureSeverity::Warning);
+		HandleSelectedConnectorChanged(PC->GetSelectedConnectorGroupId());
+		return;
+	}
+	if (NewFloors != ConnectorStopsAtRefresh && PC->SetSelectedConnectorFloors(NewFloors))
+	{
+		ConnectorStopsAtRefresh = NewFloors;
+	}
 }
 
 void UInteriorScreenWidget::OnOpenFloorChanged(bool bIsChecked)

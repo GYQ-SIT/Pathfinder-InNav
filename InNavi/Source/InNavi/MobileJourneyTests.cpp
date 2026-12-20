@@ -152,6 +152,7 @@ bool FMobileJourneyWalkTest::RunTest(const FString& Parameters)
 	for (int32 Guard = 0; Guard < 200 && Screen->GetFlow().GetState() == EMobileSheetState::Navigating; ++Guard)
 	{
 		if (LegsSeen.IsEmpty() || LegsSeen.Last() != Screen->GetLegIndex()) LegsSeen.Add(Screen->GetLegIndex());
+		TestEqual(TEXT("the active destination is highlighted"), Screen->GetMapView()->GetHighlightPlace(), Screen->GetTripDraft()[Screen->GetLegIndex()]);
 		LastLabel = Screen->GetNavigatePage()->GetNextLabelString();
 		LastStop = Screen->GetNavigatePage()->GetStopString();
 		if (LastLabel.StartsWith(TEXT("Continue to ")))
@@ -169,7 +170,7 @@ bool FMobileJourneyWalkTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("then the arrival"), Screen->GetFlow().GetState(), EMobileSheetState::Arrived);
 	TestEqual(TEXT("at the last destination"), Screen->GetSelectedPlace().Id, FString(TEXT("E2-02-101")));
 
-	// Finding another place ends the trip.
+	TestTrue(TEXT("arrival ends the draft before any search or saved-place selection"), Screen->GetTripDraft().IsEmpty());
 	Screen->SendSheetEvent(EMobileSheetEvent::FindAnotherPlace);
 	TestTrue(TEXT("no stops and nothing remembered"), Screen->GetStopPlaceIds().IsEmpty() && Screen->GetTripDraft().IsEmpty() && Screen->GetLegs().IsEmpty());
 	World->DestroyWorld(false);

@@ -206,6 +206,9 @@ bool FNavigationGraphWarmupTest::RunTest(const FString& Parameters)
 	FNavigationRoutePlanner::ClearGraphCache();
 	{
 		FNavigationGraphWarmup Warmup(*B.Fixture.Generator, *B.Fixture.Interior);
+		FNavigationRouteResult During;
+		TestTrue(TEXT("synchronous routing waits for an active warm-up"), FNavigationRoutePlanner::FindCampusRoute(
+			*B.Fixture.Generator, *B.Fixture.Interior, PointOf(B.Rooms[0]), PointOf(B.Rooms[1]), During) && SameRoute(Reference, During));
 		TestTrue(TEXT("the warm-up finishes"), WaitFor(Warmup));
 		TestTrue(TEXT("and kept the graph"), Warmup.WasKept());
 	}
@@ -392,6 +395,11 @@ bool FNavigationGraphFilesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the graph was built, not read"), FNavigationRoutePlanner::GetGraphFileReads() == 0 && FNavigationRoutePlanner::GetGraphCacheMisses() >= 1);
 	TestTrue(TEXT("and the route is the same"), SameRoute(Reference, AfterCut));
 	FNavigationRoutePlanner::WaitForGraphFiles();
+
+	FNavigationRoutePlanner::ClearGraphCache();
+	FNavigationRouteResult Repaired;
+	TestTrue(TEXT("next launch uses the repaired file"), Route(Repaired) && FNavigationRoutePlanner::GetGraphFileReads() > 0);
+	TestTrue(TEXT("repaired route agrees"), SameRoute(Reference, Repaired));
 
 	// Another building is another key: the old file is not found, the graph is built, and a file is written for it.
 	FString Error;

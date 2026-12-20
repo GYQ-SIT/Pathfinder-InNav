@@ -392,6 +392,7 @@ private:
 	float HeadingPollSeconds = 0.f;
 	bool bGpsHadFixForDot = false;
 	TOptional<FVector2D> LastLocation;
+	float SecondsSinceFix = 0.f;
 	UPROPERTY()
 	UMobileExplorePageWidget* ExplorePage = nullptr;
 	// The full-screen search over the whole screen, and the search field of the map that opens it.

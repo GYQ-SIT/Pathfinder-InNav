@@ -3,6 +3,7 @@
 #include "UiTestFixture.h"
 #include "InteriorRoom.h"
 #include "PolyBuilding.h"
+#include "LayoutValidation.h"
 #include "Dom/JsonObject.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
@@ -387,6 +388,10 @@ bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 	const FMap Map = InNaviAccuracy::Read(Root); const FString Id = TEXT("SQL-1161271361");
 	if (!TestTrue(TEXT("accuracy project loads"), Fixture.Generator->LoadBuildingsFromFile(File) > 0)) return false;
 	Fixture.Interior->LoadInteriorForBuilding(Id); FNavigationRoutePlanner::SetGraphFiles({}, {}); LogTemp.SetVerbosity(ELogVerbosity::Error);
+	LayoutValidation::FReport Connectivity;
+	FNavigationRoutePlanner::ValidateLayoutConnectivity(*Fixture.Generator, *Fixture.Interior, FString(), Connectivity);
+	TestEqual(TEXT("all authored rooms checked"), Connectivity.RoomsChecked, 209);
+	TestFalse(TEXT("no unreachable destinations"), Connectivity.HasErrors());
 	TArray<FEndpoint> Endpoints; TArray<FQuery> Queries; TArray<int32> Levels; Map.Buildings[Id].Floors.GetKeys(Levels); Levels.Sort();
 	TMap<int32, TArray<int32>> ByFloor;
 	for (const int32 Level : Levels)
@@ -430,7 +435,7 @@ bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 	}
 	// Pin coverage as well as parity. Both planners can lose the same destinations or
 	// skip the same probes if shared endpoint selection regresses.
-	TestEqual(TEXT("E2/3 query count"), Queries.Num(), 2610);
+	TestEqual(TEXT("E2/3 query count"), Queries.Num(), 2611);
 	auto Report = MakeShared<FJsonObject>(); Report->SetStringField(TEXT("project"), TEXT("Data/E2_Filled.json")); Report->SetStringField(TEXT("recorded_utc"), FDateTime::UtcNow().ToIso8601());
 	Report->SetStringField(TEXT("method"), TEXT("Independent raw-JSON oracle; analytic complete-segment/polygon intersections, door/window/void gaps, 20cm wall gap plus half wall thickness (0.05cm tolerance). Non-endpoint room occupancy over 1cm is forbidden unless allowTransit=true or automatic Corridor/Lift lobby/Study area. Other-room counts still include permitted study areas for comparison with the pre-rule audit. Abstract floor/building links are not floor-plane walks."));
 	Report->SetNumberField(TEXT("queries_per_backend"), Queries.Num()); TArray<bool> Found[2]; TArray<TSharedPtr<FJsonValue>> Corpus, Points;
@@ -495,9 +500,9 @@ bool FInNaviRealRouteAccuracy::RunTest(const FString& Parameters)
 		AddInfo(FString::Printf(TEXT("%s accuracy: %d/%d routes found, %d segments; unsafe %d (wall %d, clearance %d, restricted %d, outside floor %d, outdoor %d, connectors %d, stamps %d); %d routes traverse another room; min room-wall clearance %.4f cm"), *Name, Reached, Queries.Num(), Segments, Unsafe, Crossings, Clearances, Restricted, Bounds, Outdoor, Connectors, Stamps, Shortcuts, Minimum));
 		TestEqual(Name + TEXT(" has no independently detected unsafe routes"), Unsafe, 0);
 		TestEqual(Name + TEXT(" has no forbidden room transits"), Forbidden, 0);
-		TestEqual(Name + TEXT(" reachable same-floor room pairs"), FoundKinds.FindRef(TEXT("same_floor")), 2318);
-		TestEqual(Name + TEXT(" reachable cross-floor probes"), FoundKinds.FindRef(TEXT("cross_floor")), 127);
-		TestEqual(Name + TEXT(" reachable door approaches"), FoundKinds.FindRef(TEXT("door_approaches")), 97);
+		TestEqual(Name + TEXT(" reachable same-floor room pairs"), FoundKinds.FindRef(TEXT("same_floor")), 2377);
+		TestEqual(Name + TEXT(" reachable cross-floor probes"), FoundKinds.FindRef(TEXT("cross_floor")), 135);
+		TestEqual(Name + TEXT(" reachable door approaches"), FoundKinds.FindRef(TEXT("door_approaches")), 98);
 	}
 	int32 Mismatches = 0;
 	for (int32 I = 0; I < Queries.Num(); ++I)

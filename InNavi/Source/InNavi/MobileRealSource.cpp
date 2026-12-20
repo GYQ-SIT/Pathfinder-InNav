@@ -314,6 +314,7 @@ void FMobileRealSource::IndexProject(FProject& Project)
 	Project.Site.Subtitle = String(Project.Json, TEXT("description"));
 	Project.Site.BuildingCount = 0; Project.Site.LevelCount = 0;
 	const double Scale = Number(Project.Json, TEXT("scale"), 1);
+	Project.Campus.UnitsPerMetre = Scale > KINDA_SMALL_NUMBER ? 100.0 / Scale : 1.0;
 	for (const auto& Value : Array(Project.Json, TEXT("buildings")))
 	{
 		const auto Json = Object(Value);
@@ -363,6 +364,7 @@ void FMobileRealSource::IndexProject(FProject& Project)
 			const int32 Level = LayoutValidation::LevelAfter(FirstLevel, Step);
 			FMobileLevel Label; Label.Level = Level; Label.Label = Level < 0 ? FString::Printf(TEXT("B%d"), -Level) : FString::Printf(TEXT("L%d"), Level); Building.Levels.Add(Label);
 			FMobileLevelMap Map; Map.BuildingId = BuildingId; Map.Level = Level; Map.Outline = Outline; Map.bHasEntrance = false;
+			Map.UnitsPerMetre = Project.Campus.UnitsPerMetre;
 			TSharedPtr<FJsonObject> Floor;
 			for (const auto& F : Floors) if (Number(Object(F), TEXT("level"), 1) == Level) { Floor = Object(F); break; }
 			for (const auto& RoomValue : Array(Floor, TEXT("rooms")))
@@ -652,7 +654,10 @@ FMobileRoute FMobileRealSource::FRouteJob::BuildRoute(const FNavigationRouteResu
 		case ENavigationInstructionKind::TakeLift: Step.Kind = EMobileStepKind::TakeLift; break;
 		case ENavigationInstructionKind::TakeStairs: Step.Kind = EMobileStepKind::TakeStairs; break;
 		case ENavigationInstructionKind::TakeEscalator: Step.Kind = EMobileStepKind::TakeEscalator; break;
-		case ENavigationInstructionKind::ExitBuilding: Step.Kind = EMobileStepKind::ExitBuilding; break;
+		case ENavigationInstructionKind::ExitBuilding:
+			Step.Kind = EMobileStepKind::ExitBuilding;
+			Step.bIndoorLink = Planned.Points.IsValidIndex(Instruction.LastPointIndex) && Planned.Points[Instruction.LastPointIndex].Floor != 0;
+			break;
 		case ENavigationInstructionKind::EnterBuilding: Step.Kind = EMobileStepKind::EnterBuilding; break;
 		default: break;
 		}

@@ -245,14 +245,14 @@ void UMobileNavigatePageWidget::Refresh()
 	else if (bChangesLevel)
 	{
 		Label = FString::Printf(TEXT("Reached %s"), *After.LevelLabel);
-		if (After.Level > 0)
+		if (After.Level != 0)
 		{
 			Hint = FString::Printf(TEXT("Check the building signage, then confirm Level %s."), *LayoutValidation::LevelLabel(After.Level));
 		}
 	}
 	else if (Step.Kind == EMobileStepKind::ExitBuilding)
 	{
-		Label = TEXT("Outside");
+		Label = Step.bIndoorLink ? TEXT("Through link door") : TEXT("Outside");
 	}
 	else if (Step.Kind == EMobileStepKind::EnterBuilding)
 	{

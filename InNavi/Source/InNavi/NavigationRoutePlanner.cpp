@@ -948,20 +948,19 @@ namespace
 	}
 
 	FRouteBuilding ReadRouteBuilding(const APolyBuilding& Building, const AInteriorGenerator& Live,
-		const TSharedPtr<FJsonObject>& Saved, const TArray<FInteriorEntrance>& Entrances, float Scale, bool bReadFloors,
-		int32 OnlyFloor = INDEX_NONE)
+		const TSharedPtr<FJsonObject>& Saved, const TArray<FInteriorEntrance>& Entrances, float Scale, int32 OnlyFloor = 0)
 	{
 		FRouteBuilding Model;
 		Model.Building = &Building;
 		Model.Entrances = Entrances;
-		if (!bReadFloors) return Model;
 		const bool bLive = Live.GetLoadedBuildingId() == Building.BuildingId;
 		const TArray<TSharedPtr<FJsonValue>>* SavedFloors = nullptr;
 		if (Saved.IsValid()) Saved->TryGetArrayField(TEXT("floors"), SavedFloors);
 		bool bOpenGroundFloor = false;
-		for (const int32 Level : Building.GetLevels())
+		// A mirrored doorway does not author a floor. Keep explicitly empty floors walkable.
+		for (const int32 Level : (bLive ? Live.GetFloorLevels() : Building.GetLevels()))
 		{
-			if (OnlyFloor != INDEX_NONE && OnlyFloor != Level) continue;
+			if (OnlyFloor != 0 && OnlyFloor != Level) continue;
 			if (bLive)
 			{
 				if (Level == 1 && Live.IsFloorOpen(1)) bOpenGroundFloor = true;
@@ -970,6 +969,7 @@ namespace
 				Model.Floors.Add(Level, MakeFloorGeometry(Live, Scale, Level, Building.GetFootprint()));
 				continue;
 			}
+			bool bAuthored = false;
 			TArray<FRouteRoom> Values;
 			float Thickness = 20.f;
 			if (SavedFloors) for (const auto& FloorValue : *SavedFloors)
@@ -979,6 +979,7 @@ namespace
 				if (!Floor.IsValid()) continue;
 				Floor->TryGetNumberField(TEXT("level"), SavedLevel);
 				if (SavedLevel != Level) continue;
+				bAuthored = true;
 				Floor->TryGetNumberField(TEXT("wallThickness"), Thickness);
 				bool bSavedOpen = false;
 				if (Level == 1 && Floor->TryGetBoolField(TEXT("open"), bSavedOpen) && bSavedOpen) bOpenGroundFloor = true;
@@ -1037,6 +1038,7 @@ namespace
 					Model.Nodes.Add(N);
 				}
 			}
+			if (!bAuthored) continue;
 			TArray<const FRouteRoom*> Rooms;
 			for (const auto& Room : Values) Rooms.Add(&Room);
 			Model.Floors.Add(Level, MakeFloorGeometryFromRooms(Rooms, Thickness, Scale, Level, Building.GetFootprint()));
@@ -1161,7 +1163,7 @@ namespace
 		}
 		if (Directory.IsEmpty()) return;
 		const FString Path = Directory / GraphFileName(Key);
-		if (IFileManager::Get().FileExists(*Path)) return;
+		// A cache miss can mean an existing file failed validation. Replace it after rebuilding.
 		Files.Writing.Increment();
 		Async(EAsyncExecution::ThreadPool, [Path, Key, Graph]()
 		{
@@ -1194,10 +1196,10 @@ namespace
 			}
 			uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num()); Writer << Checksum;
 			// Written under another name and then renamed, so a file that is read is never one that is half written.
-			const FString Temporary = Path + TEXT(".part");
+			const FString Temporary = Path + FGuid::NewGuid().ToString() + TEXT(".part");
 			if (FFileHelper::SaveArrayToFile(Bytes, *Temporary))
 			{
-				IFileManager::Get().Move(*Path, *Temporary, true, true);
+				if (!IFileManager::Get().Move(*Path, *Temporary, true, true)) IFileManager::Get().Delete(*Temporary);
 			}
 			GraphFiles().Writing.Decrement();
 		});
@@ -1410,7 +1412,7 @@ namespace
 			Cache.Entries.RemoveAll([this](const TPair<uint64, TSharedRef<const FStaticGraph>>& Entry) { return Entry.Key == Key; });
 			Cache.Entries.Emplace(Key, Kept);
 			if (Cache.Entries.Num() > FGraphCache::MaxEntries) Cache.Entries.RemoveAt(0);
-			// Not found in a file, so built now: keep it in a file for the next time the app starts (nothing is written when files are off or it is there).
+			// Not found in a file, so built now: keep it in a file for the next time the app starts (nothing is written when files are off).
 			if (!bCacheHit) SaveGraphFile(Key, Kept);
 		}
 
@@ -2171,16 +2173,13 @@ bool FNavigationRoutePlanner::FindRoute(const APolyBuilding& Building, const AIn
 	A.Position = Start; A.Floor = StartFloor; A.BuildingId = Building.BuildingId;
 	B.Position = Destination; B.Floor = DestinationFloor; B.BuildingId = Building.BuildingId;
 	if (Scale <= KINDA_SMALL_NUMBER) { OutResult = {}; OutResult.Error = TEXT("The building scale is invalid."); return false; }
-	return SolveCampus({ ReadRouteBuilding(Building, Interior, nullptr, Interior.GetAllEntrances(), Scale, true) }, Scale, A, B, OutResult);
+	return SolveCampus({ ReadRouteBuilding(Building, Interior, nullptr, Interior.GetAllEntrances(), Scale) }, Scale, A, B, OutResult);
 }
 
 namespace
 {
-	// The buildings of the campus as the route search sees them. The floors of a building are read when it has doors in its outer wall or an
-	// interior (saved with it, or the one open now), and of every building when bAllFloors says so. That does not depend on where a route
-	// starts and ends: the graph made from these, and its place in the cache, are the same for every leg of a trip. (A leg that ended in another
-	// building used to make a graph of its own, so a trip through four buildings made four.)
-	TArray<FRouteBuilding> ReadCampusModels(const ABuildingGenerator& Generator, const AInteriorGenerator& Interior, bool bAllFloors)
+	// Validation, warm-up and route searches must agree about which floors are walkable.
+	TArray<FRouteBuilding> ReadCampusModels(const ABuildingGenerator& Generator, const AInteriorGenerator& Interior)
 	{
 		const float Scale = Generator.GetScale();
 		const auto Buildings = Generator.GetAllBuildings();
@@ -2201,9 +2200,7 @@ namespace
 		for (const auto* Building : Buildings) if (IsValid(Building))
 		{
 			const auto& Doors = Entrances.FindChecked(Building->BuildingId);
-			const bool bHasInterior = Building->BuildingId == Interior.GetLoadedBuildingId() || Generator.GetInteriorDataForBuilding(Building->BuildingId).IsValid();
-			Models.Add(ReadRouteBuilding(*Building, Interior, Generator.GetInteriorDataForBuilding(Building->BuildingId), Doors, Scale,
-				bAllFloors || !Doors.IsEmpty() || bHasInterior));
+			Models.Add(ReadRouteBuilding(*Building, Interior, Generator.GetInteriorDataForBuilding(Building->BuildingId), Doors, Scale));
 		}
 		return Models;
 	}
@@ -2214,7 +2211,8 @@ bool FNavigationRoutePlanner::FindCampusRoute(const ABuildingGenerator& Generato
 	const FNavigationRoutePreferences& Preferences)
 {
 	FNavigationRouteJob Job(Generator, Interior, Start, Destination, Preferences);
-	Job.Step(TNumericLimits<double>::Max());
+	// Even with no time limit Step can yield while a background graph is being prepared.
+	while (!Job.Step(TNumericLimits<double>::Max())) FPlatformProcess::Sleep(0.001f);
 	OutResult = Job.GetResult();
 	return Job.Succeeded();
 }
@@ -2225,7 +2223,7 @@ bool FNavigationRoutePlanner::FindRoomDestination(const ABuildingGenerator& Gene
 	const auto* Building = Generator.FindBuildingById(BuildingId);
 	if (!Building || Polygon.Num() < 3 || Generator.GetScale() <= KINDA_SMALL_NUMBER) return false;
 	const auto Model = ReadRouteBuilding(*Building, Interior, Generator.GetInteriorDataForBuilding(BuildingId),
-		Generator.GetStoredEntrances(BuildingId), Generator.GetScale(), true, Floor);
+		Generator.GetStoredEntrances(BuildingId), Generator.GetScale(), Floor);
 	const auto* Geometry = Model.Floors.Find(Floor);
 	if (Geometry && PreferredPosition && InsideOrOnBoundary(*PreferredPosition, Polygon)
 		&& IsPointClearOfWalls(*PreferredPosition, Building->GetFootprint(), *Geometry))
@@ -2298,22 +2296,8 @@ void FNavigationLayoutCheck::FImpl::Read(LayoutValidation::FReport& Report)
 	using namespace LayoutValidation;
 	const ABuildingGenerator& Generator = *LiveGenerator.Get();
 	const AInteriorGenerator& Interior = *LiveInterior.Get();
-	Models = ReadCampusModels(Generator, Interior, true);
+	Models = ReadCampusModels(Generator, Interior);
 	for (const auto& Model : Models) Buildings.Add(Model.Building);
-	// Shell-only floors must not become invented walkable interiors during validation.
-	for (auto& Model : Models)
-	{
-		const auto Data = Interior.GetLoadedBuildingId() == Model.Building->BuildingId
-			? Interior.CaptureInteriorSnapshot() : Generator.GetInteriorDataForBuilding(Model.Building->BuildingId);
-		TSet<int32> Authored;
-		const TArray<TSharedPtr<FJsonValue>>* Floors = nullptr;
-		if (Data && Data->TryGetArrayField(TEXT("floors"), Floors)) for (const auto& Value : *Floors)
-		{
-			int32 Level = 1;
-			Value->AsObject()->TryGetNumberField(TEXT("level"), Level); Authored.Add(Level);
-		}
-		for (auto It = Model.Floors.CreateIterator(); It; ++It) if (!Authored.Contains(It.Key())) It.RemoveCurrent();
-	}
 	for (const auto& Model : Models)
 	{
 		if (!ScopeBuildingId.IsEmpty() && Model.Building->BuildingId != ScopeBuildingId) continue;
@@ -2558,7 +2542,7 @@ FNavigationGraphWarmup::FNavigationGraphWarmup(const ABuildingGenerator& Generat
 		return;
 	}
 	// The same reading a route does (FNavigationRouteJob, phase Read), so the graph made here is the one a route would make and finds.
-	Impl->Models = ReadCampusModels(Generator, Interior, false);
+	Impl->Models = ReadCampusModels(Generator, Interior);
 	for (auto& Model : Impl->Models) Model.Nodes.RemoveAll([&](const FInteriorNavNode& Node) { return !Preferences.Allows(Node.Type); });
 	if (Impl->Models.IsEmpty())
 	{
@@ -2758,7 +2742,7 @@ bool FNavigationRouteJob::Step(double BudgetSeconds)
 		case ERoutePhase::Read:
 		{
 			if (State.Scale <= KINDA_SMALL_NUMBER) { State.Result.Error = TEXT("The project scale is invalid."); State.Phase = ERoutePhase::Done; break; }
-			State.Models = ReadCampusModels(*State.LiveGenerator.Get(), *State.LiveInterior.Get(), false);
+			State.Models = ReadCampusModels(*State.LiveGenerator.Get(), *State.LiveInterior.Get());
 			for (auto& Model : State.Models) Model.Nodes.RemoveAll([&](const FInteriorNavNode& Node) { return !State.Preferences.Allows(Node.Type); });
 			for (const auto& Model : State.Models) State.Buildings.Add(Model.Building);
 			State.PrepareIndoorOnly();

@@ -880,8 +880,12 @@ private:
 	UPROPERTY()
 	USizeBox* FloorsWrapSizeBox = nullptr;
 
-	// Index i = floor (i + 1). Fixed at 20 entries (the building's actual floor count is applied
-	// via per-entry Visibility, not by changing the array size).
+	// The visible boxes are bound to these levels until the connector or its range changes.
+	void EnsureConnectorFloorBoxes(int32 Count);
+	void RefreshConnectorFloorsIfNeeded();
+	TArray<int32> ConnectorLevels;
+	TArray<int32> ConnectorStopsAtRefresh;
+	FString DisplayedConnectorId;
 	UPROPERTY()
 	TArray<UCheckBox*> FloorCheckboxes;
 	// The floor each of those boxes stands for (and the label next to it) follows the loaded building's levels, lowest first, so a basement is B1.

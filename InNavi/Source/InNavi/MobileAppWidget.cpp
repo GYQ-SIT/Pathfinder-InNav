@@ -1138,7 +1138,8 @@ void UMobileAppWidget::SendSheetEvent(EMobileSheetEvent Event)
 	if (Flow.Handle(Event))
 	{
 		// Closing the route page ends the trip; so does finishing with the destination.
-		if ((Event == EMobileSheetEvent::Back && StateBefore == EMobileSheetState::Route) || Event == EMobileSheetEvent::FindAnotherPlace)
+		if ((Event == EMobileSheetEvent::Back && StateBefore == EMobileSheetState::Route) || Event == EMobileSheetEvent::FindAnotherPlace
+			|| Event == EMobileSheetEvent::ArrivedAtDestination)
 		{
 			ForgetTrip();
 		}
@@ -2024,7 +2025,8 @@ void UMobileAppWidget::ApplyMap()
 	}
 	MapView->SetStops(StopPoints);
 	const bool bShowsPlace = State == EMobileSheetState::Place || State == EMobileSheetState::Route || State == EMobileSheetState::Navigating || State == EMobileSheetState::Arrived;
-	MapView->SetHighlightPlace(bShowsPlace ? SelectedPlace.Id : FString());
+	const FString& Target = State == EMobileSheetState::Navigating && TripDraft.IsValidIndex(LegIndex) ? TripDraft[LegIndex] : SelectedPlace.Id;
+	MapView->SetHighlightPlace(bShowsPlace ? Target : FString());
 
 	UpdatePositionDot();
 
@@ -2145,6 +2147,7 @@ void UMobileAppWidget::OpenBuilding(const FString& BuildingId)
 void UMobileAppWidget::SetLocationSource(TUniquePtr<IMobileLocationSource> InSource)
 {
 	LocationSource = MoveTemp(InSource);
+	SecondsSinceFix = 0.f;
 	LocationPollSeconds = 0.f;
 	HeadingPollSeconds = 0.f;
 	LastLocation.Reset();
@@ -2157,7 +2160,7 @@ void UMobileAppWidget::UpdateLocation(float DeltaTime)
 	const TOptional<FVector2D> Origin = Source->GetGeoOrigin(SiteId);
 	if (!Origin)
 	{
-		MapView->SetGpsPosition({});
+		if (LocationSource || LastLocation) SetLocationSource(nullptr);
 		return;
 	}
 	if (!LocationSource) LocationSource = MakePlatformMobileLocationSource();
@@ -2170,8 +2173,10 @@ void UMobileAppWidget::UpdateLocation(float DeltaTime)
 		MapView->SetGpsHeading(LocationSource->ReadHeading());
 		MapView->FollowGps();
 	}
+	SecondsSinceFix += DeltaTime;
 	LocationPollSeconds -= DeltaTime;
-	if (LocationPollSeconds <= 0.f)
+	const bool bPollLocation = LocationPollSeconds <= 0.f;
+	if (bPollLocation)
 	{
 		LocationPollSeconds = 1.f;
 		const TOptional<FVector2D> Fix = LocationSource->ReadLocation();
@@ -2179,17 +2184,33 @@ void UMobileAppWidget::UpdateLocation(float DeltaTime)
 			&& FMath::Abs(Fix->X) <= 90.0 && FMath::Abs(Fix->Y) <= 180.0)
 		{
 			LastLocation = Fix;
+			SecondsSinceFix = 0.f;
 		}
 	}
+	// Tolerate a short dropout, but let the user choose a start after a prolonged loss.
+	if (SecondsSinceFix >= 10.f) LastLocation.Reset();
 	MapView->SetGpsPosition(LastLocation
-		? TOptional<FVector2D>(GeoProjection::ToLocalMeters(LastLocation->X, LastLocation->Y, Origin->X, Origin->Y))
+		? TOptional<FVector2D>(GeoProjection::ToLocalMeters(LastLocation->X, LastLocation->Y, Origin->X, Origin->Y) * MapView->GetCampusUnitsPerMetre())
 		: TOptional<FVector2D>());
 	// With a GPS fix the guessed My location is not drawn (see UpdatePositionDot), so the dot is made again when a fix first comes.
 	const bool bHasGps = MapView->GetGpsPosition().IsSet();
-	if (bHasGps != bGpsHadFixForDot)
+	const bool bFixChanged = bHasGps != bGpsHadFixForDot;
+	if (bFixChanged)
 	{
 		bGpsHadFixForDot = bHasGps;
 		UpdatePositionDot();
+	}
+	// Only a preview from My location follows a changing GPS origin. A manual start
+	// and a journey already being followed must remain stable.
+	if ((bPollLocation || bFixChanged) && Flow.GetState() == EMobileSheetState::Route && StartPlaceId.IsEmpty())
+	{
+		const FString Building = bHasGps ? MapView->GetGpsBuildingId() : MyLocationBuildingId;
+		const bool bUnavailable = bHasGps && Building.IsEmpty();
+		if (bUnavailable != ActiveRouteRequest.bMyLocationUnavailable
+			|| (!bUnavailable && Building != ActiveRouteRequest.MyLocationBuildingId))
+		{
+			RefreshRoute();
+		}
 	}
 }
 
@@ -2304,6 +2325,7 @@ void UMobileAppWidget::OpenSite(const FString& NewSiteId)
 	}
 	// Everything starts again for the site: no place, no start, no route, the sheet at "Where to?", My location in its first building.
 	SiteId = NewSiteId;
+	if (!Source->GetGeoOrigin(SiteId)) SetLocationSource(nullptr);
 	Flow.Reset();
 	PendingRoute.Reset();
 	ActiveRouteRequest = FMobileRouteRequest();
@@ -2347,6 +2369,7 @@ void UMobileAppWidget::OpenSite(const FString& NewSiteId)
 	{
 		MapView->SetSource(Source.Get(), SiteId);
 		MapView->ResetView();
+		UpdateLocation(0.f);
 	}
 	RefreshSiteName();
 	Snap = MobileSheet::SnapForState(Flow.GetState());

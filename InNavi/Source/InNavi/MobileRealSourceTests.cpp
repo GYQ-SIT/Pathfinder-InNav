@@ -64,7 +64,8 @@ namespace MobileRealTests
 				auto Link = MakeShared<FJsonObject>(); Link->SetStringField(TEXT("id"), TEXT("AtoB")); Link->SetStringField(TEXT("kind"), TEXT("link"));
 				Link->SetStringField(TEXT("connectsTo"), TEXT("B")); Link->SetNumberField(TEXT("level"), 1); Link->SetNumberField(TEXT("edge"), 1);
 				Link->SetNumberField(TEXT("offset"), 500); Link->SetNumberField(TEXT("width"), 120);
-				auto Doors = Interior()->GetArrayField(TEXT("entrances")); Doors.Add(MakeShared<FJsonValueObject>(Link)); Interior()->SetArrayField(TEXT("entrances"), Doors);
+				// Leave only the link so a shorter path via the two main doors cannot win.
+				Interior()->SetArrayField(TEXT("entrances"), {MakeShared<FJsonValueObject>(Link)});
 			}
 		}
 	};
@@ -247,6 +248,7 @@ bool FMobileRealCampusTest::RunTest(const FString& Parameters)
 		if (!TestTrue(TEXT("a real route connects authored buildings"), Route.bFound)) continue;
 		TestTrue(TEXT("the route leaves the source building"), Route.Steps.ContainsByPredicate([](const auto& S) { return S.Kind == EMobileStepKind::ExitBuilding; }));
 		TestTrue(TEXT("the route enters the destination building"), Route.Steps.ContainsByPredicate([](const auto& S) { return S.Kind == EMobileStepKind::EnterBuilding; }));
+		TestEqual(TEXT("only direct indoor links use the link prompt"), Route.Steps.ContainsByPredicate([](const auto& S) { return S.bIndoorLink; }), bLink);
 		if (!bLink) TestTrue(TEXT("main doors route across the actual outdoor graph"), Route.Points.ContainsByPredicate([](const auto& P) { return P.Level == 0; }));
 		TestTrue(TEXT("building-local points do not produce a zero-length campus route"), Route.Metres > 10.5);
 		TestEqual(TEXT("the arrival is in the destination building"), Route.Steps.Last().BuildingId, Places[2].BuildingId);

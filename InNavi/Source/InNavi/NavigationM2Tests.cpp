@@ -200,6 +200,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavigationM2WorldRouteTest, "InNavi.Navigation
 	const FNavigation3DView HiddenOutdoor = UNavigationRouteVisualization::BuildView(OutsideRoute,
 		&OutsideRoute[0], &OutsideRoute.Last(), FVector2D::ZeroVector, 10, 300, 2);
 	TestTrue(TEXT("Outdoor route is hidden on upper floors"), HiddenOutdoor.Segments.IsEmpty() && HiddenOutdoor.Labels.IsEmpty());
+	// With just the campus visible, the outdoor side must carry the exit label.
+	const TArray<FNavigationRoutePoint> Leaving{ OutsideRoute[3], OutsideRoute[2], OutsideRoute[1], OutsideRoute[0] };
+	const auto Campus = UNavigationRouteVisualization::BuildView(Leaving, nullptr, nullptr, FVector2D::ZeroVector, 10, 300, 0);
+	TestTrue(TEXT("campus view labels the exit"), Campus.Labels.ContainsByPredicate(
+		[](const FNavigationDisplayLabel& Label) { return Label.Text.Contains(TEXT("Exit building")); }));
 	World->DestroyWorld(false);
 	return true;
 }

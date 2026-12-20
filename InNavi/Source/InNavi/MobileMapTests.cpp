@@ -73,6 +73,19 @@ bool FMobileMapWidgetTest::RunTest(const FString& Parameters)
 	Map->Tap(Inside, 375.0, 812.0);
 	TestEqual(TEXT("and a tap reports it"), Tapped, Lounge.PlaceId);
 	Map->Set3D(true);
+	// Tap just inside the highest corner of the painted face, above the unlifted footprint.
+	auto NearTop = [Map](const TArray<FVector2D>& Polygon)
+	{
+		const FVector2D Center = Map->ToWidget((Polygon[0] + Polygon[2]) * 0.5, 375.0, 812.0);
+		FVector2D Top = Center;
+		for (const auto& Vertex : Polygon)
+		{
+			const auto P = Map->ToWidget(Vertex, 375.0, 812.0);
+			if (P.Y < Top.Y) Top = P;
+		}
+		return Top + (Center - Top).GetSafeNormal() * 2.0 - FVector2D(0.0, 7.0);
+	};
+	TestEqual(TEXT("tilted room top accepts taps"), Map->PlaceAt(NearTop(Lounge.Polygon), 375.0, 812.0), Lounge.PlaceId);
 	TestEqual(TEXT("also in the tilted view"), Map->PlaceAt(Map->ToWidget(FVector2D(Lounge.Polygon[0] + Lounge.Polygon[2]) * 0.5, 375.0, 812.0), 375.0, 812.0), Lounge.PlaceId);
 	Map->Set3D(false);
 
@@ -112,6 +125,9 @@ bool FMobileMapWidgetTest::RunTest(const FString& Parameters)
 	const FVector2D OnE6 = Map->ToWidget((Outline[0] + Outline[2]) * 0.5, 375.0, 812.0);
 	TestEqual(TEXT("a tap on a building finds it"), Map->BuildingAt(OnE6, 375.0, 812.0), Campus.Buildings[1].BuildingId);
 	TestTrue(TEXT("rooms are not tapped in the overview"), Map->PlaceAt(OnE6, 375.0, 812.0).IsEmpty());
+	Map->Set3D(true);
+	TestEqual(TEXT("tilted building top accepts taps"), Map->BuildingAt(NearTop(Outline), 375.0, 812.0), Campus.Buildings[1].BuildingId);
+	Map->Set3D(false);
 	FString Opened;
 	Map->SetOnBuildingTapped([&Opened](const FString& Id) { Opened = Id; });
 	Map->Tap(OnE6, 375.0, 812.0);

@@ -345,6 +345,23 @@ bool FNavigationBuildingRefreshTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDuplicateRoomLabelTest, "InNavi.Navigation.Search.DuplicateNames",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDuplicateRoomLabelTest::RunTest(const FString& Parameters)
+{
+	FNavigationSearchFixture Fixture;
+	const auto Rooms = Fixture.Interior->GetRoomsOnFloor(1);
+	if (!TestTrue(TEXT("two rooms"), Rooms.Num() >= 2)) return false;
+	Rooms[0]->RoomName = Rooms[1]->RoomName = TEXT("Seminar");
+	const auto Options = Fixture.Nav->SearchDestinations(Rooms[1]->RoomId);
+	const auto* Target = Options.FindByPredicate([&](const auto& O) { return O.RoomId == Rooms[1]->RoomId; });
+	if (!TestNotNull(TEXT("second room found"), Target)) return false;
+	TestTrue(TEXT("same-name options disambiguated"), Target->DisplayLabel.Contains(Target->RoomId));
+	TestTrue(TEXT("second room selected"), Fixture.Nav->SetDestinationToRoom(Target->DisplayLabel));
+	TestTrue(TEXT("correct location"), Fixture.Nav->GetDestination().Position.Equals(Target->Centroid, 0.01));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavigationRoomSearchIndexTest, "InNavi.Navigation.Search.RoomIndexInvalidation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNavigationRoomSearchIndexTest::RunTest(const FString& Parameters)

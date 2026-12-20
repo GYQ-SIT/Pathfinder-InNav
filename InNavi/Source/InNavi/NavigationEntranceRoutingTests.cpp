@@ -83,6 +83,26 @@ namespace NavigationEntranceRoutingTests
 	}
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavigationUnauthoredLinkTest, "InNavi.Navigation.Entrances.NoShellShortcut",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNavigationUnauthoredLinkTest::RunTest(const FString& Parameters)
+{
+	using namespace NavigationEntranceRoutingTests;
+	FNavigationSearchFixture Fixture;
+	Prepare(Fixture, {Door(TEXT("Left"), EInteriorEntranceKind::Link, 1, 1, TEXT("B"))}, {});
+	Fixture.Generator->SpawnBuildingFromData(TEXT("C"), TEXT("Gamma"), {{0,0},{100,0},{100,100},{0,100}}, 2, 300, {220,0});
+	Fixture.Generator->SetInteriorDataForBuilding(TEXT("C"), InteriorData({Door(TEXT("Right"), EInteriorEntranceKind::Link, 3, 1, TEXT("B"))}));
+	auto Find = [&]()
+	{
+		FNavigationRouteResult Route;
+		return FNavigationRoutePlanner::FindCampusRoute(*Fixture.Generator, *Fixture.Interior, Point(TEXT("A")), Point(TEXT("C")), Route);
+	};
+	TestTrue(TEXT("explicitly empty floor provides a passage"), Find());
+	Fixture.Generator->SetInteriorDataForBuilding(TEXT("B"), MakeShared<FJsonObject>());
+	TestFalse(TEXT("mirrored doors cannot invent a passage"), Find());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavigationLinkIdentityTest, "InNavi.Navigation.Entrances.LinkIdentity",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNavigationLinkIdentityTest::RunTest(const FString& Parameters)

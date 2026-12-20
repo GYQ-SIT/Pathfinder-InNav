@@ -70,6 +70,11 @@ bool FOpenFloorTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("floor 1 is saved as open"), bFirstOpen);
 	TestFalse(TEXT("a closed floor has no field, so older files read the same"), bSecondHasField);
 	F.Interior->ClearLoadedInterior();
+	F.Generator->SetInteriorDataForBuilding(TEXT("OPN"), Saved);
+	F.Generator->CaptureBuildingBaseline(TEXT("OPN"));
+	Building->SetOpenLevels({});
+	F.Generator->RestoreBuildingBaselines();
+	TestTrue(TEXT("discard restores open walls before entering the building"), Building->IsLevelOpen(1));
 	Building->SetOpenLevels({});
 	F.Generator->SetInteriorDataForBuilding(TEXT("OPN"), Saved);
 	TestTrue(TEXT("stored data alone opens the building's floor, loaded in the editor or not"), Building->IsLevelOpen(1));

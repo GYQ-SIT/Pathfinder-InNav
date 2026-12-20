@@ -198,6 +198,42 @@ bool FConnectorFloorControllerTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FConnectorSaveRangeTest, "InNavi.Interior.ConnectorFloors.SaveAfterRangeChange", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FConnectorSaveRangeTest::RunTest(const FString& Parameters)
+{
+	ConnectorFloorTests::FConnectorScene S;
+	auto* PC = S.Fixture.MakeController();
+	if (!TestTrue(TEXT("21 floors"), S.Interior->SetLevelRange(1, 21))) return false;
+	const auto Levels = PC->GetLoadedBuildingLevels();
+	if (!TestTrue(TEXT("all levels served"), S.Interior->SetConnectorFloors(S.Group, Levels))) return false;
+	auto* Screen = NewObject<UInteriorScreenWidget>();
+	Screen->Initialize(); Screen->TakeWidget(); Screen->SetOwningPlayer(PC);
+	FScriptDelegate Selected, Changed, Save;
+	Selected.BindUFunction(Screen, TEXT("HandleSelectedConnectorChanged"));
+	Changed.BindUFunction(Screen, TEXT("HandleActiveFloorChanged"));
+	Save.BindUFunction(Screen, TEXT("HandleBeforeProjectSave"));
+	PC->OnSelectedConnectorChanged.AddUnique(Selected);
+	PC->OnActiveFloorChanged.AddUnique(Changed);
+	PC->OnBeforeProjectSave.AddUnique(Save);
+	PC->SelectConnector(S.Group);
+	PC->OnBeforeProjectSave.Broadcast();
+	TestNotNull(TEXT("21st stop survives save"), S.Node(21));
+	TestEqual(TEXT("add B1"), PC->AddFloorBelow(), -1);
+	PC->OnBeforeProjectSave.Broadcast();
+	TestEqual(TEXT("unchanged stops after inserting a basement"), PC->GetSelectedConnectorFloors(), Levels);
+	TestNull(TEXT("lift not extended implicitly"), S.Node(-1));
+	auto* Last = Cast<UCheckBox>(Screen->FindScreenWidget(TEXT("Chk_Floor22")));
+	if (!TestNotNull(TEXT("all floors editable"), Last)) return false;
+	TestTrue(TEXT("last box remains selected"), Last->IsChecked());
+	Last->SetIsChecked(false);
+	TestEqual(TEXT("insert B2 with pending changes"), PC->AddFloorBelow(), -2);
+	PC->OnBeforeProjectSave.Broadcast();
+	TestNull(TEXT("an explicit change is applied to floor 21"), S.Node(21));
+	TestNotNull(TEXT("floor 20 keeps its stop"), S.Node(20));
+	TestNull(TEXT("new basement stays unserved"), S.Node(-2));
+	return true;
+}
+
 // PAT-199: the connector panel has a "Select all floors" button. One click ticks every floor box the building uses (a basement included, boxes
 // beyond the building's floors stay hidden and unticked); the floors only change when Save changes is pressed, and floors can be unticked first.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FConnectorSelectAllFloorsTest, "InNavi.Interior.ConnectorFloors.SelectAllFloors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -261,6 +297,10 @@ bool FConnectorSelectAllFloorsTest::RunTest(const FString& Parameters)
 	Floors = Controller->GetSelectedConnectorFloors();
 	Floors.Sort();
 	TestEqual(TEXT("saved floors are all four"), Floors, TArray<int32>({ -1, 1, 2, 3 }));
+	SelectAll->OnClicked.Broadcast();
+	Save->OnClicked.Broadcast();
+	TestEqual(TEXT("saving no floors keeps the original stops"), Controller->GetSelectedConnectorFloors().Num(), 4);
+	TestTrue(TEXT("the checkboxes show the stops kept"), Box(1)->IsChecked() && Box(4)->IsChecked());
 	Controller->OnSelectedConnectorChanged.Remove(Selected);
 	return true;
 }

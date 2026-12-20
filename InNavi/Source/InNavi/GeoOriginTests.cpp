@@ -210,7 +210,8 @@ bool FGpsIndoorTest::RunTest(const FString& Parameters)
 	App->SetLocationSource(MoveTemp(Fake));
 
 	// A fix inside the building is on its plan, where it is.
-	Location->Fix = FixAt(*Geo, Centre);
+	TestEqual(TEXT("10 cm footprint units"), Campus.UnitsPerMetre, 10.0);
+	Location->Fix = FixAt(*Geo, Centre / 10.0);
 	App->UpdateLocation(1.f);
 	TestFalse(TEXT("with a GPS fix the guess is not drawn: the GPS dot is where the person is"), Map->HasPosition());
 	const TOptional<FVector2D> OnPlan = Map->GetGpsLevelPosition();
@@ -286,7 +287,7 @@ bool FGpsIndoorTest::RunTest(const FString& Parameters)
 	// A fix outside the building, but near the campus, is not on its plan.
 	double NorthEdge = -1.e30;
 	for (const FMobileCampusBuilding& Other : Campus.Buildings) for (const FVector2D& Corner : Other.Outline) NorthEdge = FMath::Max(NorthEdge, Corner.X);
-	Location->Fix = FixAt(*Geo, FVector2D(NorthEdge + 100.0, Centre.Y));
+	Location->Fix = FixAt(*Geo, FVector2D(NorthEdge / 10.0 + 100.0, Centre.Y / 10.0));
 	App->UpdateLocation(1.f);
 	TestFalse(TEXT("a fix 100 m north of the campus is not on the plan"), Map->GetGpsLevelPosition().IsSet());
 	TestTrue(TEXT("but is still the campus's"), Map->GetGpsPosition().IsSet());
@@ -306,7 +307,7 @@ bool FGpsIndoorTest::RunTest(const FString& Parameters)
 	Map->SetFollowHeading(false);
 	Map->ResetRotation();
 	App->OpenBuilding(Building->BuildingId);
-	Location->Fix = FixAt(*Geo, Centre + FVector2D(20000.0, 0.0));
+	Location->Fix = FixAt(*Geo, Centre / 10.0 + FVector2D(20000.0, 0.0));
 	Location->Heading = 0.0;
 	App->UpdateLocation(1.f);
 	App->LocateMe();
@@ -390,7 +391,7 @@ bool FGpsRouteStartTest::RunTest(const FString& Parameters)
 		if (Fix)
 		{
 			auto Fake = MakeUnique<FFixedLocationSource>();
-			Fake->Fix = FixAt(*Geo, *Fix);
+			Fake->Fix = FixAt(*Geo, *Fix / 10.0);
 			App->SetLocationSource(MoveTemp(Fake));
 			App->UpdateLocation(1.f);
 		}
@@ -405,6 +406,22 @@ bool FGpsRouteStartTest::RunTest(const FString& Parameters)
 		UMobileRoutePageWidget* Route = App->GetRoutePage();
 		TestEqual(TEXT("without a fix the start is My location"), Route->GetFromSelect()->GetSelectedLabel(), FString(TEXT("My location")));
 		TestTrue(TEXT("with its building and level"), Route->IsMyLocationRowShown());
+	}
+	// A fix received after opening the preview invalidates even a pending route.
+	{
+		auto* App = StartDirections({});
+		auto Fake = MakeUnique<FFixedLocationSource>();
+		auto* Location = Fake.Get();
+		Location->Fix = FixAt(*Geo, FVector2D(20000, 20000));
+		App->SetLocationSource(MoveTemp(Fake));
+		App->UpdateLocation(1.f);
+		TestTrue(TEXT("late off-campus fix blocks the preview"), App->GetRoutePage()->GetErrorString().Contains(TEXT("not at the campus")));
+		App->SendSheetEvent(EMobileSheetEvent::NavigationStarted);
+		TestEqual(TEXT("cannot start the stale route"), App->GetFlow().GetState(), EMobileSheetState::Route);
+		Location->Fix = FixAt(*Geo, Centre / 10.0);
+		App->UpdateLocation(1.f);
+		TestFalse(TEXT("returning to campus unblocks My location"), App->GetRoutePage()->GetErrorString().Contains(TEXT("not at the campus")));
+		TestEqual(TEXT("route origin follows the fix"), App->GetMyLocationBuildingId(), Building->BuildingId);
 	}
 	// A fix inside the building: My location is that building.
 	{

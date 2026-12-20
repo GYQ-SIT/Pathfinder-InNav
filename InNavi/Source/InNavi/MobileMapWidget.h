@@ -56,6 +56,7 @@ public:
 	// Whether the plans have north on X and east on Y (the real projects): the map is then drawn with north at the top. Set from the source; tests set it too.
 	void SetPlanNorthOnX(bool bInNorthOnX);
 	bool IsPlanNorthOnX() const { return bPlanNorthOnX; }
+	double GetCampusUnitsPerMetre() const { return CampusMap.UnitsPerMetre; }
 	void SetGpsPosition(TOptional<FVector2D> InPosition);
 	const TOptional<FVector2D>& GetGpsPosition() const { return GpsPosition; }
 	// Where that position is on the plan of the building shown, in the plan's units, when the plan is shown and the position is inside the building or a few

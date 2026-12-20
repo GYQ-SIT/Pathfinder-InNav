@@ -77,6 +77,38 @@ namespace EditorInteractionTests
 	}
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEditorSelectionScopeTest, "InNavi.EditorUX.SelectionScope", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEditorSelectionScopeTest::RunTest(const FString& Parameters)
+{
+	FNavigationSearchFixture F;
+	EditorInteractionTests::Prepare(F);
+	auto* PC = F.MakeController();
+	FString Error;
+	if (!TestNotNull(TEXT("room"), F.Interior->CreateRoomFromFootprint({{100,100},{150,100},{150,150},{100,150}}, TEXT("A"), TEXT("First"), true, false, false, Error))) return false;
+	PC->SelectRoom(TEXT("A"));
+	PC->SetActiveFloor(2);
+	TestFalse(TEXT("delete ignores the previous floor"), PC->DeleteSelection());
+	if (!TestNotNull(TEXT("hidden room preserved"), F.Interior->GetRoomById(TEXT("A")))) return false;
+	PC->SetActiveFloor(1);
+	F.Generator->CreateRectangleBuilding(TEXT("Other"), TEXT("Other"), {500,500}, 1000, 1000, 0, 2, 300);
+	PC->LoadInteriorForBuilding(TEXT("Other"));
+	if (!TestNotNull(TEXT("same room id in second building"), F.Interior->CreateRoomFromFootprint({{100,100},{150,100},{150,150},{100,150}}, TEXT("A"), TEXT("Second"), true, false, false, Error))) return false;
+	PC->LoadInteriorForBuilding(TEXT("UX"));
+	auto* Screen = NewObject<UInteriorScreenWidget>();
+	Screen->Initialize(); Screen->TakeWidget(); Screen->SetOwningPlayer(PC);
+	FScriptDelegate Selected, Save;
+	Selected.BindUFunction(Screen, TEXT("HandleSelectedRoomChanged"));
+	Save.BindUFunction(Screen, TEXT("HandleBeforeProjectSave"));
+	PC->OnSelectedRoomChanged.AddUnique(Selected);
+	PC->OnBeforeProjectSave.AddUnique(Save);
+	PC->SelectRoom(TEXT("A"));
+	PC->LoadInteriorForBuilding(TEXT("Other"));
+	TestTrue(TEXT("building switch clears the form selection"), PC->GetSelectedRoomId().IsEmpty());
+	PC->OnBeforeProjectSave.Broadcast();
+	TestEqual(TEXT("save preserves second building metadata"), F.Interior->GetRoomName(TEXT("A")), FString(TEXT("Second")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEditorWallSelfOverlapTest, "InNavi.EditorUX.WallSelfOverlap", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FEditorWallSelfOverlapTest::RunTest(const FString& Parameters)
 {

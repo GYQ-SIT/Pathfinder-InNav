@@ -320,14 +320,14 @@ void ANavPlayerController::SetFullRouteViewEnabled(bool bEnable)
 			if (!Building && !UnwantedPreviewRooms.Contains(Actor))
 			{
 				FString OwnerId = OpenBuilding;
-				int32 Floor = INDEX_NONE;
+				int32 Floor = 0;
 				if (const AInteriorRoom* Room = Cast<AInteriorRoom>(Actor))
 				{
 					Floor = Room->FloorLevel;
 					if (const FString* Previewed = PreviewRoomBuilding.Find(Actor)) OwnerId = *Previewed;
 				}
 				else if (const int32* Found = MarkerFloor.Find(Actor)) Floor = *Found;
-				if (Floor != INDEX_NONE && FullRouteFloorShifts.Contains(FullRouteFloorKey(OwnerId, Floor)))
+				if (Floor != 0 && FullRouteFloorShifts.Contains(FullRouteFloorKey(OwnerId, Floor)))
 				{
 					bShown = true;
 					Actor->SetActorLocation(State.Location + FVector(0.f, 0.f, FullRouteFloorShift(OwnerId, Floor)));

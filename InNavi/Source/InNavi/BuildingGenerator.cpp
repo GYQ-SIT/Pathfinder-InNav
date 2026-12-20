@@ -305,6 +305,24 @@ int32 ABuildingGenerator::LoadBuildingsFromFile(const FString& FilePath)
 	return Count;
 }
 
+static void SyncOpenLevels(APolyBuilding& Building, const TSharedPtr<FJsonObject>& InteriorData)
+{
+	TSet<int32> Open;
+	const TArray<TSharedPtr<FJsonValue>>* Floors = nullptr;
+	if (InteriorData.IsValid() && InteriorData->TryGetArrayField(TEXT("floors"), Floors))
+	{
+		for (const TSharedPtr<FJsonValue>& FloorValue : *Floors)
+		{
+			const TSharedPtr<FJsonObject>* Floor = nullptr;
+			bool bOpen = false;
+			double Level = 0;
+			if (FloorValue.IsValid() && FloorValue->TryGetObject(Floor) && Floor->IsValid() && (*Floor)->TryGetBoolField(TEXT("open"), bOpen) && bOpen
+				&& (*Floor)->TryGetNumberField(TEXT("level"), Level)) Open.Add(static_cast<int32>(Level));
+		}
+	}
+	Building.SetOpenLevels(Open);
+}
+
 int32 ABuildingGenerator::LoadBuildingsFromJson(const TSharedPtr<FJsonObject>& RootObject)
 {
 	if (!RootObject.IsValid()) return 0;
@@ -423,6 +441,7 @@ int32 ABuildingGenerator::LoadBuildingsFromJson(const TSharedPtr<FJsonObject>& R
 			if (B->TryGetObjectField(TEXT("interior"), InteriorObject))
 			{
 				InteriorDataById.Add(Id, *InteriorObject);
+				SyncOpenLevels(*Spawned, *InteriorObject);
 			}
 		}
 	}
@@ -1758,24 +1777,7 @@ TSharedPtr<FJsonObject> ABuildingGenerator::GetInteriorDataForBuilding(const FSt
 void ABuildingGenerator::SetInteriorDataForBuilding(const FString& BuildingId, TSharedPtr<FJsonObject> InteriorData, bool bNotifyNavigation)
 {
 	InteriorDataById.Add(BuildingId, WithoutRemovedBuildingLinks(InteriorData));
-	// The floors the data says are open (no outer wall) show so on the building, loaded in the interior editor or not.
-	if (APolyBuilding* Building = FindBuildingById(BuildingId))
-	{
-		TSet<int32> Open;
-		const TArray<TSharedPtr<FJsonValue>>* Floors = nullptr;
-		if (InteriorData.IsValid() && InteriorData->TryGetArrayField(TEXT("floors"), Floors))
-		{
-			for (const TSharedPtr<FJsonValue>& FloorValue : *Floors)
-			{
-				const TSharedPtr<FJsonObject>* Floor = nullptr;
-				bool bOpen = false;
-				double Level = 0;
-				if (FloorValue.IsValid() && FloorValue->TryGetObject(Floor) && Floor->IsValid() && (*Floor)->TryGetBoolField(TEXT("open"), bOpen) && bOpen
-					&& (*Floor)->TryGetNumberField(TEXT("level"), Level)) Open.Add(static_cast<int32>(Level));
-			}
-		}
-		Building->SetOpenLevels(Open);
-	}
+	if (APolyBuilding* Building = FindBuildingById(BuildingId)) SyncOpenLevels(*Building, InteriorData);
 	RefreshWallOpenings();
 	if (bNotifyNavigation) NotifyNavigationLayoutChanged();
 }
@@ -2233,6 +2235,7 @@ void ABuildingGenerator::RestoreBuildingBaselines()
 		{
 			InteriorDataById.Remove(Pair.Key);
 		}
+		SyncOpenLevels(*Building, GetInteriorDataForBuilding(Pair.Key));
 	}
 	++BuildingResultsRevision;
 	ApplyBuildingFilter();

@@ -422,7 +422,7 @@ void UNavigationPanelWidget::RefreshRoomSearchIndex() const
 			Option.RoomName = Room->RoomName.IsEmpty() ? Room->RoomId : Room->RoomName;
 			Option.Floor = Floor;
 			Option.Centroid = ComputePolygonCentroid(Room->GetFootprint());
-			// The id is not shown (a room is picked by name and floor); it can still be searched for.
+			// IDs are searchable, and are shown below when the name and floor alone are ambiguous.
 			Option.DisplayLabel = FString::Printf(TEXT("%s (Floor %s)"), *Option.RoomName, *LayoutValidation::LevelLabel(Floor));
 			Option.SearchableText = Option.DisplayLabel + TEXT(" ") + Option.RoomId + TEXT(" ") + FString::Join(Option.Tags, TEXT(" "));
 			// Other says nothing, and would make a search for the word "other" match every untyped room.
@@ -433,6 +433,14 @@ void UNavigationPanelWidget::RefreshRoomSearchIndex() const
 			SortedDestinationIndices.Add(CachedRooms.Num());
 			CachedRooms.Add(MoveTemp(Option));
 		}
+	}
+	// Dropdowns return the label. Only ambiguous names need an ID suffix.
+	TMap<FString, int32> LabelCounts;
+	for (const auto& Option : CachedRooms) ++LabelCounts.FindOrAdd(Option.DisplayLabel);
+	for (auto& Option : CachedRooms)
+	{
+		if (LabelCounts.FindRef(Option.DisplayLabel) > 1)
+			Option.DisplayLabel += FString::Printf(TEXT(" [%s]"), *Option.RoomId);
 	}
 	// Keep Start's existing floor order; destinations are sorted once, then filtered in that order.
 	SortedDestinationIndices.Sort([this](int32 A, int32 B)
@@ -1014,6 +1022,16 @@ int32 UNavigationPanelWidget::MovePlace(int32 Row, int32 Offset)
 		Tags.Add(I);
 	}
 	Rows.Swap(Row, To);
+	// Keep one leg per row. Otherwise the planner would merge a zero-length leg
+	// and the overview would label the following destination as this stop.
+	for (int32 I = 1; I < Rows.Num(); ++I)
+	{
+		if (Rows[I - 1].bValid && Rows[I].bValid && SamePlace(Rows[I - 1].Point, Rows[I].Point))
+		{
+			SetStatusMessage(TEXT("Choose an order with different places next to each other."), ENavigationMessageKind::Warning);
+			return INDEX_NONE;
+		}
+	}
 	Tags.Swap(Row, To);
 	ApplyRows(MoveTemp(Rows), &Tags);
 	StopsChanged(TEXT("Order changed. Press Find Route to search again."), ENavigationMessageKind::Warning);
@@ -1647,7 +1665,8 @@ bool UNavigationPanelWidget::RefreshSelectedPlaces()
 					bFound = FNavigationRoutePlanner::FindRoomDestination(*Generator, *Interior, Endpoint.BuildingId,
 						Room->FloorLevel, Room->GetFootprint(), Endpoint.Point.Position, &Center);
 					Endpoint.Point.Floor = Room->FloorLevel;
-					Endpoint.RoomOptionLabel = FString::Printf(TEXT("%s (Floor %s)"), *Room->RoomName, *LayoutValidation::LevelLabel(Room->FloorLevel));
+					if (const auto* Option = GetSelectableRooms().FindByPredicate([&](const auto& Item) { return Item.RoomId == Endpoint.RoomId; }))
+						Endpoint.RoomOptionLabel = Option->DisplayLabel;
 				}
 			}
 			// Interior is named in the condition as well as used in the initializer: the static analyser does not see through the conditional.
